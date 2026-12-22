@@ -1,0 +1,38 @@
+CoreLatex for Windows
+
+This package includes independent tools. Their upstream licenses, notices and
+source distributions apply to the respective components.
+
+Node.js 24.14.0 x64
+https://nodejs.org/dist/v24.14.0/
+See runtime/node/LICENSE and the licenses in server/node_modules.
+
+Microsoft WebView2 SDK 1.0.3537.50
+See WebView2-LICENSE.txt. Setup includes the Microsoft WebView2 Evergreen
+Standalone Installer (x64). The runtime is managed separately by Microsoft.
+https://developer.microsoft.com/microsoft-edge/webview2/
+
+TeX Live 2025 with TinyTeX and additional CTAN packages
+https://github.com/rstudio/tinytex-releases/releases/tag/v2026.02
+https://tug.org/texlive/svn/
+https://ctan.org/
+See runtime/tex/LICENSE.TL, LICENSE.CTAN and the individual package notices.
+Yinshui fonts are licensed under SIL Open Font License 1.1.
+https://ctan.org/pkg/yinshui
+
+CPython 3.13.9 embedded x64
+https://www.python.org/downloads/release/python-3139/
+See runtime/python/LICENSE.txt.
+The bundled scientific packages retain their upstream license files and
+distribution metadata in runtime/python/Lib/site-packages/*.dist-info.
+
+Poppler for Windows 25.07.0 is a separate command-line distribution.
+https://github.com/oschwartz10612/poppler-windows/releases/tag/v25.07.0-0
+https://poppler.freedesktop.org/poppler-25.07.0.tar.xz
+https://github.com/conda-forge/poppler-feedstock
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+See runtime/poppler/info/licenses for the Microsoft C++ runtime.
+
+CoreLatex UI dependencies include Vue, Vue Router, Pinia, Vite, CodeMirror,
+Element Plus and icons, KaTeX, marked and diff under MIT licenses, ECharts
+and PDF.js under Apache-2.0. Exact versions are in web/package-lock.json.

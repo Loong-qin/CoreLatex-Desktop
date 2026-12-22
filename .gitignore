@@ -1,0 +1,16 @@
+node_modules/
+dist/
+desktop/.build/
+desktop/.cache/
+desktop/out/
+data/
+*.log
+.env
+.env.*
+*.db
+*.sqlite*
+*.pem
+*.key
+*.pfx
+*.pyc
+__pycache__/

@@ -1,0 +1,431 @@
+/* Desktop uses one neutral light source. Code, paper and previews retain their
+   opaque ink surfaces. Status colors and syntax highlighting remain semantic. */
+html.desktop {
+  --fg: #222933;
+  --fg-dim: #424c57;
+  --fg-muted: #535e6a;
+  --accent: #3c4856;
+  --accent-hover: #24303d;
+  --accent-secondary: #657383;
+  --accent-warm: #6c7987;
+  --border: rgb(33 44 57 / .14);
+  --shadow-ink: 34, 44, 57;
+  --tooltip-bg: #2b333d;
+  --tooltip-fg: #f7f9fc;
+  --el-mask-color: rgb(24 33 45 / .21);
+
+  --desk-base: #dce2e8;
+  --desk-daylight: #f9fafc;
+  --desk-shade: #b8c3cf;
+  --desk-beam: rgb(255 255 255 / .65);
+  --desk-rim: rgb(255 255 255 / .92);
+  --desk-glint: rgb(255 255 255 / .38);
+  --desk-depth: rgb(35 47 63 / .18);
+  --desk-field: rgb(255 255 255 / .47);
+  --desk-selected: rgb(255 255 255 / .72);
+  --desk-edge: rgb(255 255 255 / .57);
+  --desk-hover: rgb(32 44 58 / .07);
+  --desk-frost: #fff;
+}
+html.desktop.dark {
+  --fg: #f1f4f8;
+  --fg-dim: #ced5df;
+  --fg-muted: #b4bfcc;
+  --accent: #d2dae5;
+  --accent-hover: #f3f6fa;
+  --accent-secondary: #b4bfcd;
+  --accent-warm: #a9b6c6;
+  --border: rgb(220 231 246 / .14);
+  --el-mask-color: rgb(3 6 10 / .49);
+
+  --desk-base: #1c2129;
+  --desk-daylight: #363e49;
+  --desk-shade: #0f1217;
+  --desk-beam: rgb(200 217 238 / .13);
+  --desk-rim: rgb(255 255 255 / .105);
+  --desk-glint: rgb(235 244 255 / .079);
+  --desk-depth: rgb(0 0 0 / .47);
+  --desk-field: rgb(11 15 21 / .32);
+  --desk-selected: rgb(223 234 249 / .13);
+  --desk-edge: rgb(225 237 255 / .13);
+  --desk-hover: rgb(229 238 249 / .08);
+  --desk-frost: #242830;
+}
+
+/* The settings samples use the same tint, blur and light as the real panels. */
+html.desktop, html.desktop .glass-option[data-level="high"] {
+  --desk-opacity: 31%;
+  --desk-blur: 32px;
+  --desk-light: 100%;
+}
+html.desktop[data-glass="low"], html.desktop .glass-option[data-level="low"] {
+  --desk-opacity: 90%;
+  --desk-blur: 5px;
+  --desk-light: 14%;
+}
+html.desktop[data-glass="medium"], html.desktop .glass-option[data-level="medium"] {
+  --desk-opacity: 60%;
+  --desk-blur: 18px;
+  --desk-light: 55%;
+}
+html.desktop {
+  --desk-reflection: color-mix(in srgb, var(--desk-glint) var(--desk-light), transparent);
+  --desk-sheen: linear-gradient(132deg, var(--desk-reflection), transparent 39% 78%, var(--desk-reflection) 120%);
+  --desk-ambient: color-mix(in srgb, var(--desk-depth) calc(30% + var(--desk-light) * .7), transparent);
+  --desk-shadow: inset 0 1px 0 var(--desk-rim), inset 1px 0 0 var(--desk-reflection),
+    0 0 0 1px rgba(var(--shadow-ink), .055), 0 2px 4px rgba(var(--shadow-ink), .04),
+    0 18px 42px -18px var(--desk-ambient);
+  --glass-g1-bg: color-mix(in srgb, var(--desk-frost) var(--desk-opacity), transparent);
+  --glass-g2-bg: color-mix(in srgb, var(--desk-frost) calc(var(--desk-opacity) + 6%), transparent);
+  --glass-g3-bg: color-mix(in srgb, var(--desk-frost) calc(61% + var(--desk-opacity) * .4), transparent);
+  --glass-g1-filter: blur(var(--desk-blur));
+  --glass-g2-filter: blur(calc(var(--desk-blur) + 3px));
+  --glass-g3-filter: blur(calc(var(--desk-blur) + 12px)) saturate(.78);
+  --glass-edge: var(--desk-edge);
+  --glass-inset: color-mix(in srgb, var(--fg) 4%, transparent);
+  --glass-highlight: inset 0 1px 0 var(--desk-rim);
+  --glass-shadow: var(--desk-shadow);
+  --desk-pinned: color-mix(in srgb, var(--surface-muted) 43%, transparent);
+  --desk-pin-filter: blur(13px);
+  --desk-overlay-filter: blur(calc(var(--desk-blur) * .16));
+}
+
+/* Broad, achromatic arcs pass behind the entire workspace. Only the exposed
+   background is crisp. Panel boundaries diffuse the same continuous light. */
+html.desktop body {
+  background-color: var(--desk-base);
+  background-image:
+    radial-gradient(ellipse 89% 128% at 114% 106%, transparent 48%, var(--desk-beam) 49%, transparent 68%),
+    radial-gradient(ellipse 112% 125% at 3% -56%, transparent 73%, var(--desk-beam) 74%, transparent 86%),
+    linear-gradient(124deg, var(--desk-shade) -8%, var(--desk-base) 24%, var(--desk-daylight) 42%,
+      var(--desk-base) 59%, var(--desk-shade) 85%, var(--desk-base) 104%);
+}
+
+html.desktop .projects-page .sidebar,
+html.desktop .editor-page .topbar,
+html.desktop .editor-page .side-panel:not(.overlay-panel),
+html.desktop .editor-page .right-drawer:not(.drawer-overlay),
+html.desktop .workspace-project-tabs:not(.is-vertical) {
+  background: var(--desk-sheen), var(--glass-g2-bg);
+  border-color: var(--border);
+  box-shadow: var(--desk-shadow);
+  backdrop-filter: var(--glass-g2-filter);
+}
+html.desktop .projects-page :is(.project-table, .proj-card, .card-empty),
+html.desktop .settings-page :is(.settings-main, .settings-nav),
+html.desktop .stats-panel :is(.stat-card, .chart-card) {
+  background: var(--desk-sheen), var(--glass-g1-bg);
+  border-color: var(--glass-edge);
+  box-shadow: var(--desk-shadow);
+  backdrop-filter: var(--glass-g1-filter);
+}
+html.desktop .projects-page .card-empty {
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+}
+html.desktop .projects-page .proj-card:is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--glass-edge));
+  box-shadow: var(--desk-shadow), 0 7px 20px -10px var(--desk-ambient);
+}
+html.desktop .projects-page :is(.proj-more-btn, .table-more) {
+  padding: 0;
+  color: var(--fg-dim);
+}
+html.desktop .projects-page .proj-more-btn:is(:hover, [aria-expanded="true"]) {
+  background: var(--desk-hover);
+  color: var(--fg);
+}
+html.desktop .projects-page .usage-card,
+html.desktop .projects-page .project-count,
+html.desktop .settings-main :is(.el-card, .provider-layout),
+html.desktop .editor-page .agent-panel .composer {
+  background: var(--desk-sheen), var(--desk-field);
+  border-color: var(--border);
+  box-shadow: var(--glass-highlight), 0 4px 12px rgba(var(--shadow-ink), .035);
+}
+html.desktop .projects-page .usage-card :is(.token-dot, .ai-dot) { filter: grayscale(1); }
+html.desktop .settings-main :is(.provider-sidebar, .provider-model, .models-empty) { background: var(--glass-inset); }
+html.desktop .settings-main .provider-model:hover { background: var(--desk-hover); }
+html.desktop .settings-main .provider-toolbar {
+  background: var(--glass-g2-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+}
+html.desktop .settings-page .settings-nav {
+  border: 1px solid var(--glass-edge);
+  padding: 7px;
+  border-radius: 14px;
+  min-width: 0;
+}
+html.desktop :is(.sidebar .nav-item, .settings-nav button):hover {
+  color: var(--fg);
+  background: var(--desk-hover);
+  transform: none;
+}
+html.desktop :is(.sidebar .nav-item, .settings-nav button).active {
+  background: var(--desk-sheen), var(--desk-selected);
+  color: var(--accent-hover);
+  border-color: var(--border);
+  box-shadow: var(--glass-highlight), 0 2px 6px rgba(var(--shadow-ink), .05);
+}
+
+/* Paint the header and the hover band once across the row. An opaque background
+   on every sticky cell would cut a rectangular hole in the shared material. */
+html.desktop .el-table {
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-header-bg-color: transparent;
+  --el-table-row-hover-bg-color: transparent;
+  --el-table-border-color: var(--border);
+  --el-table-header-text-color: var(--fg-dim);
+  --el-table-fixed-right-column: inset -8px 0 8px -9px var(--desk-ambient);
+}
+html.desktop .el-table .el-table__header-wrapper { background: var(--glass-inset); }
+html.desktop .el-table .el-table__header-wrapper th.el-table__cell,
+html.desktop .el-table .el-table__body-wrapper td.el-table__cell,
+html.desktop .el-table .el-table__fixed-right-patch { background: transparent; }
+html.desktop .el-table .el-table__body tr:is(:hover, .hover-row, :focus-within) { background: var(--desk-hover); }
+html.desktop .project-table .el-table__inner-wrapper::before { display: none; }
+/* Only while content slides under a pin, obscure the moving glyphs. At the
+   scroll boundary (or in a full-width table) the action cells go clear again. */
+html.desktop .el-table:is(.is-scrolling-left, .is-scrolling-middle) .el-table__cell.el-table-fixed-column--right,
+html.desktop .el-table:is(.is-scrolling-right, .is-scrolling-middle) .el-table__cell.el-table-fixed-column--left {
+  background: var(--desk-pinned);
+  backdrop-filter: var(--desk-pin-filter);
+}
+
+/* The toolbar switch, inputs and floating menus share the same control surface. */
+html.desktop .projects-page .mode-toggle,
+html.desktop .settings-page .mode-segment,
+html.desktop .editor-toolbar .seg {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--glass-inset);
+  box-shadow: inset 0 1px 3px rgba(var(--shadow-ink), .045), 0 1px 0 var(--desk-reflection);
+}
+html.desktop .projects-page .mode-toggle .el-radio-button__inner {
+  padding: 7px 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-dim);
+  box-shadow: none;
+}
+html.desktop .projects-page .mode-toggle .el-radio-button__inner:hover,
+html.desktop .settings-page .mode-segment button:hover {
+  color: var(--fg);
+  background: var(--desk-hover);
+}
+html.desktop .projects-page .mode-toggle .el-radio-button.is-active .el-radio-button__inner,
+html.desktop .settings-page .mode-segment button.active,
+html.desktop .editor-toolbar .seg-btn.on {
+  color: var(--fg);
+  font-weight: 650;
+  background: var(--desk-selected);
+  box-shadow: var(--glass-highlight), 0 1px 4px rgba(var(--shadow-ink), .11);
+}
+html.desktop .projects-page .mode-toggle .el-radio-button:has(input:focus-visible) .el-radio-button__inner {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+html.desktop .projects-page .search .el-input__wrapper,
+html.desktop :is(.settings-main, .el-dialog, .el-message-box) :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner) {
+  background-color: var(--desk-field);
+  box-shadow: inset 0 0 0 1px var(--border), inset 0 2px 4px rgba(var(--shadow-ink), .04), 0 1px 0 var(--desk-reflection);
+}
+html.desktop :is(.search, .settings-main, .el-dialog, .el-message-box) :is(.el-input__wrapper.is-focus, .el-select__wrapper.is-focused, .el-textarea__inner:focus),
+html.desktop .editor-page .agent-panel .composer:focus-within {
+  background-color: var(--glass-g3-bg);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--focus-ring);
+}
+html.desktop :is(.el-dialog, .el-message-box, .el-popper.is-light, .el-notification, .el-message, .modal,
+  .context-menu, .project-picker, .agent-worker-popover, .drawer-overlay, .side-panel.overlay-panel) {
+  background: var(--desk-sheen), var(--glass-g3-bg);
+  border-color: var(--glass-edge);
+  box-shadow: var(--desk-shadow), var(--shadow-md);
+  backdrop-filter: var(--glass-g3-filter);
+}
+html.desktop .el-popper.is-light { border-radius: 12px; }
+html.desktop .el-popper.is-light .el-popper__arrow::before {
+  background: var(--glass-g3-bg);
+  border-color: var(--glass-edge);
+}
+html.desktop .el-popper.is-light :is(.el-dropdown-menu, .el-select-dropdown) { background: transparent; }
+html.desktop :is(.el-dropdown-menu__item:not(.is-disabled), .el-select-dropdown__item:not(.is-disabled), .context-menu .menu-item):is(:hover, :focus, .is-hovering) {
+  transform: none;
+  background: var(--desk-hover);
+}
+html.desktop :is(.el-overlay-dialog, .modal-mask) { backdrop-filter: var(--desk-overlay-filter); }
+html.desktop .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled) {
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+html.desktop .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled):is(:hover, :focus-visible) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+html.desktop .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled),
+html.desktop .pdf-panel button.primary:not(:disabled) {
+  background-image: linear-gradient(180deg, rgb(255 255 255 / .09), transparent 85%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .18), 0 4px 12px rgba(var(--shadow-ink), .12);
+}
+
+/* A backdrop filter on the rail would trap the fixed-position project picker. */
+html.desktop .editor-page .icon-rail {
+  background: var(--desk-sheen), var(--glass-g2-bg);
+  border-color: var(--border);
+  box-shadow: var(--glass-highlight);
+}
+html.desktop .editor-page .center,
+html.desktop .workspace-project-tabs:not(.is-vertical) .workspace-project-tab { background: transparent; }
+html.desktop .workspace-project-tabs:not(.is-vertical) .workspace-project-tab.active { background: var(--desk-selected); }
+html.desktop .editor-page :is(.editor-toolbar, .status-bar, .drawer-head, .side-heading),
+html.desktop .editor-page .pdf-panel > .toolbar {
+  background: var(--desk-sheen), var(--glass-g1-bg);
+  box-shadow: var(--glass-highlight);
+  border-color: var(--border);
+}
+html.desktop .editor-page :is(.editor-toolbar, .status-bar) { backdrop-filter: var(--glass-g1-filter); }
+html.desktop .editor-page :is(.splitter, .h-splitter):not(:hover, :active, :focus-visible) { background: var(--glass-inset); }
+
+/* Appearance controls show three samples of the same scene. */
+html.desktop .glass-levels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  max-width: 780px;
+}
+html.desktop .glass-option {
+  display: grid;
+  gap: 12px;
+  padding: 9px;
+  border-radius: 14px;
+  background: var(--desk-field);
+  min-width: 0;
+  text-align: left;
+}
+html.desktop .glass-option:hover { background: var(--desk-selected); border-color: var(--fg-muted); }
+html.desktop .glass-option[aria-checked="true"] {
+  background: var(--desk-selected);
+  border-color: var(--accent);
+  box-shadow: var(--glass-highlight), 0 0 0 3px var(--focus-ring);
+}
+html.desktop .glass-preview {
+  position: relative;
+  height: clamp(80px, 11vh, 115px);
+  overflow: hidden;
+  border-radius: 8px;
+  background:
+    radial-gradient(circle at 72% 67%, var(--desk-daylight) 0 17%, transparent 18%),
+    linear-gradient(120deg, var(--desk-daylight) 22%, var(--accent-secondary) 22.5%, var(--accent) 79%, var(--desk-base) 79.5%);
+}
+html.desktop .glass-preview::after {
+  content: '';
+  position: absolute;
+  inset: 16% 13%;
+  border: 1px solid var(--glass-edge);
+  border-radius: 9px;
+  background:
+    linear-gradient(138deg, color-mix(in srgb, var(--desk-glint) var(--desk-light), transparent), transparent 65%),
+    color-mix(in srgb, var(--desk-frost) var(--desk-opacity), transparent);
+  backdrop-filter: blur(calc(var(--desk-blur) * .25));
+  box-shadow: var(--glass-highlight), 0 6px 12px rgba(var(--shadow-ink), .12);
+}
+html.desktop .glass-caption {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 20px;
+  padding: 0 4px 3px;
+}
+html.desktop .glass-caption strong { font-size: 14px; }
+html.desktop .glass-caption small { color: var(--fg-dim); font-size: 12px; }
+html.desktop .glass-caption .el-icon {
+  flex: none;
+  margin-left: auto;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+}
+html.desktop .reduced-glass-note { display: none; }
+@container (max-width: 510px) {
+  html.desktop .glass-levels { grid-template-columns: 1fr; gap: 9px; }
+  html.desktop .glass-option { grid-template-columns: 84px 1fr; align-items: center; gap: 8px; }
+  html.desktop .glass-preview { height: 48px; }
+  html.desktop .glass-caption { padding-bottom: 0; }
+  html.desktop .settings-page .mode-segment { display: flex; flex-wrap: wrap; }
+  html.desktop .settings-page .mode-segment button {
+    flex: 1 0 auto;
+    padding: 8px;
+    gap: 5px;
+    justify-content: center;
+  }
+}
+
+/* Honor reduced transparency even when the saved preference is high. */
+@supports not (backdrop-filter: blur(1px)) {
+  html.desktop {
+    --glass-g1-bg: var(--surface-raised);
+    --glass-g2-bg: var(--bg2);
+    --glass-g3-bg: var(--surface-raised);
+    --desk-pinned: var(--surface-muted);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (update: slow), (forced-colors: active) {
+  html.desktop {
+    --desk-sheen: none;
+    --desk-field: var(--surface-muted);
+    --desk-selected: var(--surface-raised);
+    --desk-pinned: var(--surface-muted);
+    --desk-pin-filter: none;
+    --desk-overlay-filter: none;
+    --desk-shadow: var(--shadow-sm);
+    --glass-edge: var(--border);
+    --glass-g1-bg: var(--surface-raised);
+    --glass-g2-bg: var(--bg2);
+    --glass-g3-bg: var(--surface-raised);
+    --glass-g1-filter: none;
+    --glass-g2-filter: none;
+    --glass-g3-filter: none;
+  }
+  html.desktop body { background: var(--bg); }
+  html.desktop .glass-preview { display: none; }
+  html.desktop .glass-option { grid-template-columns: 1fr; }
+  html.desktop .reduced-glass-note { display: block; }
+}
+@media (forced-colors: active) {
+  html.desktop { --desk-pinned: Canvas; --glass-edge: CanvasText; }
+  html.desktop :is(.glass-option, .mode-segment button)[aria-checked="true"],
+  html.desktop .mode-toggle .el-radio-button.is-active .el-radio-button__inner {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+}
+
+html.desktop .sidebar .side-head { padding-bottom: 21px; border-bottom: 1px solid var(--border); }
+html.desktop .sidebar .side-nav { margin-top: 18px; }
+html.desktop .proj-card .meta-item:first-child { width: auto; }
+html.desktop .proj-card .proj-card-meta { justify-content: space-between; }
+html.desktop .projects-page .project-welcome { padding: clamp(36px, 14vh, 168px) 12px 26px; }
+html.desktop .projects-page .el-table__empty-text:has(.project-welcome) { width: min(100%, 460px); }
+html.desktop .topbar .desktop-save {
+  display: inline-flex; align-items: center; gap: 5px;
+  flex: none; padding: 4px 8px; border: 1px solid transparent;
+  font-size: 11px; color: var(--fg-dim); background: transparent;
+}
+html.desktop .topbar .desktop-save:disabled { opacity: 1; cursor: default; }
+html.desktop .desktop-save .ui-icon { width: 14px; height: 14px; color: var(--accent); }
+html.desktop .desktop-save span { width: 6em; text-align: left; white-space: nowrap; }
+html.desktop .desktop-save.failed, html.desktop .desktop-save.failed .ui-icon,
+html.desktop .code-editor .local-save-alert { color: var(--danger); }
+html.desktop .desktop-save.failed { background: var(--danger-soft); }
+@media (max-width: 760px) {
+  html.desktop .sidebar .side-head { border: 0; padding-bottom: 0; }
+  html.desktop .topbar .desktop-save:not(.failed) { display: none; }
+}
