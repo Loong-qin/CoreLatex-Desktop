@@ -19,6 +19,13 @@ function updateStack(stack, line) {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (ch === '(') {
+      // TeX can print an unquoted source path containing spaces.
+      const tex = line.slice(i + 1).match(/^(?:"([^"]+\.tex)"|([^()\s][^()]*?\.tex)(?=[\s()]|$))/i);
+      if (tex) {
+        stack.push(tex[1] || tex[2]);
+        i += tex[0].length;
+        continue;
+      }
       let j = i + 1;
       let token = '';
       while (j < line.length && !/[\s()]/.test(line[j])) { token += line[j]; j++; }
@@ -45,9 +52,26 @@ const FILE_LINE_ERROR = /^((?:[A-Za-z]:)?[^\s:][^:]*\.[A-Za-z]{1,8}):(\d+):\s+(.
 // parenthesis. pdfTeX writes "!pdfTeX error:" without the usual space.
 const ENGINE_ERROR = /(?:^|!)((?:pdfTeX|Lua(?:HB)?TeX|XeTeX) error\b.*)/i;
 const TOOL_FATAL = /^(?:\S+:\s*)?fatal:\s*\S/i;
-const ON_INPUT_LINE = /\s+on input line (\d+)\.?$/;
-const WARNING_START = /^(?:LaTeX|Package\s+[\w.@+-]+|Class\s+[\w.@+-]+)\s+Warning:\s*(.*)$/;
+const ON_INPUT_LINE = /\s+on input line (\d+)\.?\s*$/;
+const WARNING_START = /^(?:LaTeX(?: Font)?|Package\s+([\w.@+-]+)|Class\s+([\w.@+-]+))\s+Warning:\s*(.*)$/;
+// A new diagnostic or file boundary ends the previous entry. Parenthesized
+// labels such as "(natbib)" introduce warning continuations.
+const LOG_BOUNDARY = /^(?:LaTeX\b|Package\s|Class\s|Document Class:|File:|Overfull |Underfull |l\.\d|\s*\)|\s*\((?![\w.@+-]+\)))/;
 const MAX_WARNING_CONT = 4;
+const MAX_ERROR_CONT = 12;
+
+// TeX splits the source at the error. The left half can start with "..."
+// and therefore cannot be treated as an absolute column.
+function attachContext(error, source) {
+  const line = Number(source[1]);
+  if (!line || (error.line && error.line !== line)) return;
+  error.line = line;
+  const context = source[2]?.trimEnd();
+  if (!context) return;
+  error.context = context;
+  const token = context.match(/\\(?:[\p{L}@]+|\S)$/u)?.[0];
+  if (token) error.token = token;
+}
 
 function errorMessage(line) {
   if (line.startsWith('! ')) return line.slice(2).trim();
@@ -70,6 +94,7 @@ export function latexPassLog(transcript, { stdout = '', stderr = '', exitCode })
 
 /**
  * 解析 LaTeX 编译日志 → { errors: [{file,line,message}], warnings: [{file,line,message}] }
+ * 错误可带 context 和 token，警告可带 packageName 或 className。缺少行号时 line 为 0。
  * 支持 -file-line-error 风格（./a.tex:12: msg）与经典 "! msg" + "l.<n>" 风格。
  * baseDir 可选，用于把绝对路径规整为项目相对路径。
  */
@@ -79,32 +104,37 @@ export function parseLatexLog(log, baseDir) {
   const errors = [];
   const warnings = [];
   const stack = [];
+  let pending = null;
+  let contextLimit = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
+    const source = line.match(/^l\.(\d+)(?:\s(.*))?$/);
+    if (source) {
+      if (pending && i <= contextLimit) attachContext(pending, source);
+      pending = null;
+      // Parentheses in the echoed source (including the aligned right
+      // half on the next line) are not file opens or closes.
+      if (/^ {4}/.test(lines[i + 1])) i++;
+      continue;
+    }
+
     const fl = line.match(FILE_LINE_ERROR);
-    if (fl) {
-      errors.push({ file: normFile(fl[1], baseDir), line: Number(fl[2]), message: fl[3].trim() });
-      updateStack(stack, line);
-      continue;
-    }
-
     const message = errorMessage(line);
-    if (message) {
-      let lineno = 0;
-      for (let k = i + 1; k < Math.min(i + 6, lines.length); k++) {
-        const lm = lines[k].match(/^l\.(\d+)/);
-        if (lm) { lineno = Number(lm[1]); break; }
-      }
-      errors.push({ file: topFile(stack, baseDir), line: lineno, message });
-      updateStack(stack, line);
+    if (fl || message) {
+      pending = fl
+        ? { file: normFile(fl[1], baseDir), line: Number(fl[2]), message: fl[3].trim() }
+        : { file: topFile(stack, baseDir), line: 0, message };
+      errors.push(pending);
+      contextLimit = i + MAX_ERROR_CONT;
       continue;
     }
 
+    if (pending && LOG_BOUNDARY.test(line)) pending = null;
     const wm = line.match(WARNING_START);
     if (wm) {
-      let msg = wm[1];
+      let msg = wm[3];
       let lineno = 0;
       let end = i;
       let merged = msg;
@@ -115,12 +145,9 @@ export function parseLatexLog(log, baseDir) {
       } else {
         // 合并续行，找到 "on input line N" 才接受合并
         for (let k = i + 1; k < Math.min(i + 1 + MAX_WARNING_CONT, lines.length); k++) {
-          // A new diagnostic must not lend its line number to the previous
-          // warning, or be consumed as part of it.
           const next = lines[k];
-          if (!next.trim() || FILE_LINE_ERROR.test(next) || errorMessage(next) ||
-              /^(?:LaTeX\b|Package\s|Class\s|Document Class:|File:|Overfull |Underfull |\(\.?[\\/])/.test(next)) break;
-          merged += ' ' + lines[k].trim();
+          if (!next.trim() || LOG_BOUNDARY.test(next) || FILE_LINE_ERROR.test(next) || errorMessage(next)) break;
+          merged += ' ' + next.replace(/^\([\w.@+-]+\)\s+/, '').trim();
           const lm = merged.match(ON_INPUT_LINE);
           if (lm) {
             lineno = Number(lm[1]);
@@ -130,8 +157,10 @@ export function parseLatexLog(log, baseDir) {
           }
         }
       }
-      warnings.push({ file: topFile(stack, baseDir), line: lineno, message: msg.trim() });
-      for (let k = i; k <= end; k++) updateStack(stack, lines[k]);
+      const warning = { file: topFile(stack, baseDir), line: lineno, message: msg.trim() };
+      if (wm[1]) warning.packageName = wm[1];
+      if (wm[2]) warning.className = wm[2];
+      warnings.push(warning);
       i = end;
       continue;
     }

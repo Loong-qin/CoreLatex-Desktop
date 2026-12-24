@@ -5,7 +5,7 @@ import { ref, shallowRef, computed, watch, onMounted, onActivated, onDeactivated
 import { RouterLink } from 'vue-router';
 import { useEditorStore } from '../../stores/editor.js';
 import { useUiStore } from '../../stores/ui.js';
-import { useAgentStore } from '../../stores/agent.js';
+import { useCompileIssues } from '../../lib/compileIssues.js';
 import { api, getToken } from '../../api.js';
 import { DESKTOP } from '../../lib/platform.js';
 import { available, engineNames, runtimeSettings, useDesktopTexStore, versionLabel } from '../../stores/desktopTex.js';
@@ -20,7 +20,7 @@ const projectContext = useProjectContext();
 const emit = defineEmits(['jump-to-code']);
 const store = useEditorStore();
 const ui = useUiStore();
-const agent = useAgentStore();
+const { issues, issueLocation, showFixIssue, canFixIssue, fixIssue } = useCompileIssues();
 const desktopTex = DESKTOP ? useDesktopTexStore() : null;
 const panelActive = computed(() => props.active && (projectContext?.active.value ?? true) && (!('rightTab' in store) || store.rightTab === 'pdf'));
 
@@ -137,10 +137,6 @@ const buildSummary = computed(() => {
   return `${changed && !running.value ? '上次' : ''}${status} · ${engineNames[id] || id} · ${versionLabel(item)}`;
 });
 const hasPdf = computed(() => !!pdfDoc.value);
-const issues = computed(() => [
-  ...store.compile.errors.map((e) => ({ ...e, kind: 'error' })),
-  ...store.compile.warnings.map((w) => ({ ...w, kind: 'warning' })),
-]);
 watch(() => store.compile.status, status => {
   if (status === 'failed') issuesCollapsed.value = false;
 });
@@ -546,31 +542,6 @@ async function doCompile() {
   }
 }
 
-// 把单条编译问题提交给智能体快速修复（约束收紧：只做最小修复）
-function aiFix(it) {
-  if (agent.streaming) {
-    ui.error('智能体正在处理中，请等当前任务完成');
-    return;
-  }
-  const kindText = it.kind === 'error' ? '错误' : '警告';
-  const others = issues.value
-    .filter((x) => x !== it)
-    .map((x) => `- [${x.kind === 'error' ? '错误' : '警告'}] ${x.file}:${x.line} ${x.message}`);
-  const msg = [
-    `LaTeX 编译出现${kindText}，请快速修复：`,
-    `文件：${it.file} 第 ${it.line} 行`,
-    `信息：${it.message}`,
-    others.length ? `同一次编译的其他问题（供参考，可一并做最小修复）：\n${others.join('\n')}` : '',
-    '',
-    '严格约束（必须遵守）：',
-    '1. 只做修复上述问题所需的最小必要改动，禁止顺手改写、润色、优化或重排任何其他内容；',
-    '2. 不得改动文章正文措辞、公式、图表与文档结构，除非修复该错误确实必需；',
-    '3. 对正式文件的修改会进入变更审查，完成后说明改了什么、为什么这样改。',
-  ].filter(Boolean).join('\n');
-  store.sidebar = 'agent'; // 打开智能体面板，修复过程实时可见
-  agent.sendMessage(store.projectId, msg, { currentFile: it.file || store.activeFile });
-}
-
 // ---------- 页码 / 缩放 ----------
 function scrollToPage(n) {
   const wrap = wrapEls.get(n);
@@ -739,9 +710,16 @@ async function onDblClick(e, n) {
   }
 }
 
+function issueLabel(item) {
+  const location = issueLocation(item);
+  if (location === null) return item.file + '（源码已更改，请重新编译）';
+  const line = location?.line ?? item.line;
+  return line > 0 ? item.file + ':' + line : item.file;
+}
 function jumpToCode(item) {
-  if (!item.file) return;
-  emit('jump-to-code', { file: item.file, line: item.line });
+  const location = issueLocation(item);
+  if (!item.file || location === null) return;
+  emit('jump-to-code', { file: item.file, line: location?.line ?? item.line, column: location?.column });
 }
 
 // ---------- 程序化滚动 ----------
@@ -969,20 +947,21 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
           v-for="(it, i) in issues"
           :key="i"
           class="issue"
-          :class="[it.kind, { navigable: it.file }]"
+          :class="[it.kind, { navigable: it.file && issueLocation(it) !== null }]"
           @click="jumpToCode(it)"
         >
           <div class="issue-detail">
             <span class="tag">[{{ it.kind === 'error' ? '错误' : '警告' }}]</span>
-            <button v-if="it.file" class="ghost loc" type="button" title="跳转到源码">{{ it.file }}{{ it.line ? ':' + it.line : '' }}</button>
+            <button v-if="it.file" class="ghost loc" type="button" :disabled="issueLocation(it) === null" title="跳转到源码">{{ issueLabel(it) }}</button>
             <span class="msg">{{ it.message }}</span>
           </div>
           <button
-            v-if="it.source !== 'request' && it.source !== 'compiler' && (!DESKTOP || it.file)"
+            v-if="showFixIssue(it)"
+            type="button"
             class="ghost small ai-fix"
-            title="提交给智能体快速修复：仅做最小必要修复，不改文章其他内容，修改需经变更审查"
-            :disabled="agent.streaming"
-            @click.stop="aiFix(it)"
+            title="请智能体仅修复此问题，修改需经变更审查"
+            :disabled="!canFixIssue(it)"
+            @click.stop="fixIssue(it)"
           >AI 修复</button>
         </div>
       </div>
