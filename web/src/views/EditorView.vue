@@ -9,9 +9,9 @@
       <span v-else-if="!DESKTOP && store.myRole === 'viewer'" class="badge" title="只读成员"><span class="badge-full">只读成员</span><span class="badge-short">只读</span></span>
       <!-- 协作信息：在线协作者头像 + 在线人数 + 共享编辑人数 -->
       <button v-if="DESKTOP && store.projectId && !store.readOnly" type="button" class="desktop-save" :class="{ failed: failedFile }"
-        :title="failedFile ? failedFile.error : '文档自动保存在此电脑上'" :disabled="!failedFile" @click="showFailedFile">
+        :title="failedFile ? failedFile.error : store.reviewDrafts.size ? '手改草稿保留后才写入正文并参与编译' : '文档自动保存在此电脑上'" :disabled="!failedFile" @click="showFailedFile">
         <UiIcon :name="failedFile ? 'failure' : savingFile ? 'loading' : 'success'" />
-        <span aria-live="polite">{{ failedFile ? '保存失败' : savingFile ? '正在保存' : '已保存到本机' }}</span>
+        <span aria-live="polite">{{ failedFile ? '保存失败' : savingFile ? '正在保存' : store.reviewDrafts.size ? '有手改待保留' : '已保存到本机' }}</span>
       </button>
       <span v-if="!DESKTOP"
         class="collab-chip"

@@ -3,13 +3,18 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
+[assembly: System.Reflection.AssemblyProduct("CoreLatex")]
+[assembly: System.Reflection.AssemblyVersion(Locations.ReleaseVersion + ".0")]
+[assembly: System.Reflection.AssemblyInformationalVersion(Locations.ReleaseVersion)]
+
 // Both setup and the installed host interpret the selected folder as the
 // complete profile. Older ZIP builds keep their original per-user location.
 internal static class Locations {
     const string Pointer = ".corelatex-profile";
     const string Installed = ".corelatex-install";
     const string Storage = ".corelatex-storage";
-    const string Version = "CoreLatex 1.3.4";
+    internal const string ReleaseVersion = "1.3.5";
+    const string Version = "CoreLatex " + ReleaseVersion;
     // The uninstaller owns only these entries, never the whole selected folder.
     static readonly string[] ProgramItems = {
         "runtime", "server", "web", "CoreLatex.exe", "Uninstall.exe", "WebView2Loader.dll",

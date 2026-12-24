@@ -28,6 +28,34 @@ async function finish(update) {
   return update.status();
 }
 
+test('Windows package, installer, host and updater identify the same release', () => {
+  const read = relative => fs.readFileSync(new URL('../../' + relative, import.meta.url), 'utf8');
+  const { version } = JSON.parse(read('package.json'));
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  assert.ok(read('server/src/desktop.js').includes(`currentVersion: '${version}'`));
+  assert.ok(read('desktop/app.manifest').includes(`assemblyIdentity version="${version}.0"`));
+  assert.ok(read('desktop/Locations.cs').includes(`ReleaseVersion = "${version}"`));
+  assert.ok(read('desktop/Windows.md').startsWith(`# CoreLatex ${version} Windows`));
+  const setup = read('desktop/setup.nsi');
+  assert.ok(setup.includes(`VIProductVersion "${version}.0"`));
+  for (const field of ['ProductVersion', 'FileVersion', 'DisplayVersion']) {
+    assert.ok(setup.includes(`"${field}" "${version}"`), field);
+  }
+});
+
+test('an app-only release updates the previous version without republishing optional components', async t => {
+  const data = release('1.3.5');
+  data.assets.unshift({ name: 'CoreLatex-Windows-x64.zip' }, { name: 'SHA256SUMS.txt' });
+  const { update, config } = setup(t, { query: async () => data });
+  const available = await update.check();
+  assert.equal(available.state, 'available');
+  assert.equal(available.latestVersion, '1.3.5');
+  assert.equal(available.total, bytes.length);
+  const installed = createUpdater({ ...config, currentVersion: available.latestVersion });
+  assert.equal(installed.status().available, false);
+  assert.equal((await installed.check()).state, 'current');
+});
+
 test('compare numeric stable versions without downgrades', async t => {
   assert.equal(newer('1.3.10', '1.3.9'), true);
   assert.equal(newer('2.0.0', '1.9.9'), true);
