@@ -4,7 +4,7 @@ CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项�
 
 需要和导师、同学在线共享项目、同时编辑和批注，请见 [CoreLatex Web 网页多人协作版](https://github.com/Loong-qin/CoreLatex-Web)。
 
-**Windows 10 / 11 x64**　[下载安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe)　·　[下载免安装版 ZIP](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Windows-x64.zip)　·　[SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/SHA256SUMS.txt)
+**Windows 10 / 11 x64**　[下载安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe)　·　[发行说明与 SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest)
 
 **联系作者**　[qinloong23@gmail.com](mailto:qinloong23@gmail.com)　·　[MIT 开源许可](./LICENSE)
 
@@ -146,20 +146,21 @@ CoreAgent 可以编写 TikZ 插图，也可以用 Python、NumPy、Pandas 和 Ma
 
 适用于 **Windows 10 / 11 x64**，需要 .NET Framework 4.8 和可用的 Windows AppContainer。建议使用本机 NTFS 磁盘，预留至少 4 GB 可用空间。无需另装 WSL、Docker、Node.js、Python 或全局 TeX 环境。
 
-### 选择安装方式
+### 安装与升级
 
-| 方式 | 操作 |
-| --- | --- |
-| [安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe) | 推荐首次使用。运行安装程序后选择程序与数据目录，可分盘存放。缺少 WebView2 时，安装程序会联网补装。 |
-| [免安装版 ZIP](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Windows-x64.zip) | 适合已有 WebView2 的电脑。完整解压到较短的本地路径，再运行 `CoreLatex.exe`。保留随附的 DLL、`runtime`、`server` 和 `web` 目录。 |
+从 [GitHub 最新正式版](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest) 下载 `CoreLatex-Setup-x64.exe`。首次安装可分别选择程序与数据目录，缺少 WebView2 时安装程序会联网补装。自 1.3.6 起，发行页提供 Windows x64 安装程序和 GitHub 自动生成的源码归档。
 
-当前程序和安装包尚未做代码签名，Windows 可能提示发布者未知。可在下载目录打开 PowerShell，运行 `Get-FileHash .\CoreLatex-Setup-x64.exe`，将结果与同一版本的 [SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/SHA256SUMS.txt) 对照。下载 ZIP 时将命令中的文件名换成 `CoreLatex-Windows-x64.zip`。
+当前程序和安装包尚未做代码签名，Windows 可能提示发布者未知。可在下载目录打开 PowerShell，运行 `Get-FileHash .\CoreLatex-Setup-x64.exe`，将结果与对应版本发行说明或该标签下的 [SHA-256 校验值](./desktop/SHA256SUMS.txt) 对照。
+
+如果 1.3.4 或 1.3.5 提示 GitHub 检查频率受限，请先保存文稿并退出应用，再运行新版安装程序，沿用原程序和数据目录。
 
 ### 软件更新
 
-打开「设置 → 版本与管理」可查看当前版本、上次检查时间、发行说明和可安装更新。应用启动、进入此页、恢复联网时会检查 GitHub 最新正式版，运行期间每 6 小时再检查一次。发现更新时设置入口显示红点，关闭弹出的提醒仍会保留红点。检查只访问公开发布信息，无需上传文稿。
+打开「设置 → 版本与管理」可查看当前版本和可安装更新。应用启动、恢复联网时会检查 GitHub 最新正式版，运行期间每 6 小时再检查一次。5 分钟内重复进入设置页会复用成功结果，手动检查始终重新查询。发现更新时设置入口显示红点，关闭弹出的提醒仍会保留红点。
 
-点击「下载更新」后可以查看进度、取消或重试。应用核对安装包大小和 SHA-256。点击「退出并安装」并确认后，程序会检查保存状态，等待用户完成正在进行的任务，再启动安装向导。升级时沿用原有目录。免安装用户若希望继续使用 ZIP，可到 GitHub 发布页下载并解压到新目录。
+检查时先读取 GitHub 正式版标签，发现新版后再读取该标签下的 `desktop/update.json`。清单无法访问时，应用会从官方发行页核对安装包的 SHA-256 和大小。收到损坏或版本不匹配的清单时会停止更新。整个过程无需登录，不占用 GitHub REST API 匿名额度，也不上传文稿。应用只缓存最新版本号用于离线提醒，不保存检查时间。
+
+点击「下载更新」后可以查看进度、取消或重试。应用核对安装包大小和 SHA-256。点击「退出并安装」并确认后，程序会检查保存状态，等待用户完成正在进行的任务，再启动安装向导。升级时沿用原有目录。
 
 ### 管理编译器与绘图环境
 
@@ -196,9 +197,11 @@ npm run install:all
 npm run desktop:build
 ```
 
-首次构建需要联网下载运行组件。脚本会核对依赖清单中的摘要。安装包、免安装 ZIP 和校验文件输出到 `desktop/out/`。
+首次构建需要联网下载运行组件。脚本会核对依赖清单中的摘要。安装程序和两份更新元数据输出到 `desktop/out/`。安装程序内部使用的压缩文件只保留在构建缓存中。
 
-常规构建只打包应用本身。要发布新版可选组件，请先从仓库根目录运行 `pwsh -File desktop/prepare.ps1 -Environments`，再运行 `pwsh -File desktop/pack-tools.ps1 -Tag v1.3.4`（将标签改为目标发行版）。检查生成的 `desktopAssets.json`，重新构建应用，将三个独立资源包与安装程序一起发布。沿用相同资源包时保留原下载标签与摘要。
+发布新版时，先同步应用各处的版本号并在 `desktop/release-notes.json` 中填写日期和说明。构建和测试通过后，将同一次构建生成的 `update.json` 和 `SHA256SUMS.txt` 从 `desktop/out/` 复制到 `desktop/`，随源码一起提交并打上 `vX.Y.Z` 标签。正式发行页只上传对应的 `CoreLatex-Setup-x64.exe`，核对 GitHub 的文件大小和 SHA-256 后再公开发布，并在发行说明中列出校验值。GitHub 自动提供源码归档。
+
+编译器、Python 和 Poppler 继续按 `desktopAssets.json` 中的原始下载标签和摘要按需获取。
 
 在 Windows 上运行 `node --test server/test/*.test.js` 和 `pwsh -File desktop/tests/test-host-update.ps1`。真实编译测试需要准备对应的可选环境及缓存，详见测试文件。
 
@@ -206,7 +209,7 @@ npm run desktop:build
 
 | 现象 | 建议先检查 |
 | --- | --- |
-| 免安装版无法启动 | 确认已完整解压，并安装 WebView2 x64。缺少运行时可改用联网补装 WebView2 的安装版。 |
+| 旧版提示 GitHub 限流 | 保存并退出应用，从 [最新正式版](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest) 下载 EXE，沿用原目录升级。 |
 | 中文稿编译失败 | 确认主文件、文档类和字体设置。中文示例可用 `ctexart`、饮水字体和 XeLaTeX。 |
 | pdfLaTeX 提示 `Font tcrm1000 ... not found`，同时出现大量未定义引用 | 升级到 1.3.3 或更高版本，选择 TeX Live 2025 重新编译。下载的环境已包含 CM-Super 字体和 `manyfoot.sty`。首轮编译通过后，程序会按文稿需要运行 BibTeX。 |
 | 切换到 TeX Live 2026 后 pdfLaTeX 异常退出 | 部分文稿在 Windows 上会遇到此问题。切回 TeX Live 2025再编译。 |

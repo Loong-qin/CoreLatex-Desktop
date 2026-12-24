@@ -12,9 +12,8 @@ const filename = 'CoreLatex-Setup-x64.exe';
 const bytes = Buffer.from('installer test data');
 const sha256 = createHash('sha256').update(bytes).digest('hex');
 const release = (version = '1.3.10') => ({
-  tag_name: 'v' + version, draft: false, prerelease: false, published_at: '2026-12-24T00:00:00Z',
-  body: 'Update notes', assets: [{ name: filename, state: 'uploaded', size: bytes.length, digest: 'sha256:' + sha256,
-    browser_download_url: projectUrl + '/releases/download/v' + version + '/' + filename }],
+  version, releaseDate: '2026-12-24', notes: ['Update notes'],
+  installer: { name: filename, size: bytes.length, sha256 },
 });
 function setup(t, opts) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cl-update-'));
@@ -45,7 +44,6 @@ test('Windows package, installer, host and updater identify the same release', (
 
 test('an app-only release updates the previous version without republishing optional components', async t => {
   const data = release('1.3.5');
-  data.assets.unshift({ name: 'CoreLatex-Windows-x64.zip' }, { name: 'SHA256SUMS.txt' });
   const { update, config } = setup(t, { query: async () => data });
   const available = await update.check();
   assert.equal(available.state, 'available');
@@ -65,11 +63,12 @@ test('compare numeric stable versions without downgrades', async t => {
   assert.equal((await update.check()).state, 'current');
   assert.throws(update.start);
 });
-test('only accept stable releases with an uploaded, digest-pinned installer at the correct URL', async t => {
+test('accept only stable versions and complete installer metadata', async t => {
   for (const change of [
-    r => r.draft = true, r => r.prerelease = true, r => r.tag_name = 'v2.0.0-beta',
-    r => r.assets = [], r => r.assets[0].digest = null, r => r.assets[0].size = -1,
-    r => r.assets[0].state = 'starter', r => r.assets[0].browser_download_url = 'https://example.org/test.exe',
+    r => r.version = 'v2.0.0-beta', r => r.version = ['1.3.6'], r => r.installer = null,
+    r => r.installer.name = 'other.exe', r => r.installer.sha256 = null, r => r.installer.sha256 = 'z'.repeat(64),
+    r => r.installer.size = -1, r => r.installer.size = 1.5, r => r.installer.size = 2 ** 31 + 1,
+    r => r.releaseDate = '2026-02-30', r => r.notes = [''], r => r.notes = ['x'.repeat(12000)],
   ]) {
     const data = release();
     change(data);
@@ -89,9 +88,132 @@ test('merge checks, restore badge offline, clear after upgrade, and never trust 
   const result = await offline.check();
   assert.equal(result.state, 'error');
   assert.equal(result.available, true);
-  assert.equal(result.checkedAt, update.status().checkedAt);
+  assert.equal('checkedAt' in result, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(config.root, 'updates', 'latest.json'))), { version: '1.3.10' });
   assert.throws(offline.start);
   assert.equal(createUpdater({ ...config, currentVersion: '1.3.10' }).status().available, false);
+});
+const latest = projectUrl + '/releases/latest';
+const tagPage = projectUrl + '/releases/tag/v1.3.6';
+const raw = 'https://raw.githubusercontent.com/Loong-qin/CoreLatex-Desktop/refs/tags/v1.3.6/desktop/update.json';
+const assets = projectUrl + '/releases/expanded_assets/v1.3.6';
+const exe = projectUrl + '/releases/download/v1.3.6/' + filename;
+const row = '<li><a href="' + new URL(exe).pathname + '">EXE</a><span>sha256:' + sha256 + '</span></li>';
+
+test('check, download and verify via the tagged manifest without REST, credentials or a portable package', async t => {
+  const { update, target } = setup(t, { query: undefined });
+  const checks = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    checks.push([String(url), options.method || 'GET']);
+    assert.ok(['manual', 'error'].includes(options.redirect));
+    assert.equal(new Headers(options.headers).has('Authorization'), false);
+    switch (String(url)) {
+      case latest: return Response.redirect(tagPage);
+      case raw: {
+        const data = release('1.3.6');
+        data.installer.url = 'https://example.org/ignored.exe';
+        return Response.json(data);
+      }
+      case exe: return Response.redirect('https://release-assets.githubusercontent.com/example/installer');
+      case 'https://release-assets.githubusercontent.com/example/installer': return new Response(bytes);
+      default: throw new Error('Unexpected address');
+    }
+  });
+  const state = await update.check();
+  assert.equal(state.state, 'available');
+  assert.equal(state.latestVersion, '1.3.6');
+  assert.equal(state.total, bytes.length);
+  assert.equal(state.releaseUrl, tagPage);
+  assert.equal(state.notes, '• Update notes');
+  assert.equal(state.publishedAt, '2026-12-24T00:00:00.000Z');
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(checks, [[latest, 'GET'], [raw, 'GET']]);
+  update.start();
+  assert.equal((await finish(update)).state, 'ready');
+  assert.equal(await update.installerHash(), sha256);
+  assert.equal(checks[2][0], exe);
+});
+
+test('a current install only follows the public latest release pointer', async t => {
+  const { update } = setup(t, { currentVersion: '1.3.6', query: undefined });
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url);
+    return Response.redirect(tagPage);
+  });
+  assert.equal((await update.check()).state, 'current');
+  assert.deepEqual(calls, [latest]);
+  assert.throws(update.start);
+});
+
+test('unreachable source falls back to the exact installer row and the size from GitHub', async t => {
+  for (const failure of ['offline', 404, 503]) {
+    const { update } = setup(t, { query: undefined });
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      calls.push([String(url), options.method || 'GET']);
+      if (url === latest) return Response.redirect(tagPage);
+      if (url === raw) {
+        if (failure === 'offline') throw new TypeError('offline');
+        return new Response(null, { status: failure });
+      }
+      if (url === assets) return new Response(row.replace(filename, 'other.exe').replace(sha256, '0'.repeat(64)) + row);
+      if (String(url) === exe) return Response.redirect('https://release-assets.githubusercontent.com/example/installer');
+      if (options.method === 'HEAD') return new Response(null, { headers: { 'content-length': String(bytes.length) } });
+      return new Response(bytes);
+    });
+    const state = await update.check();
+    assert.equal(state.state, 'available');
+    assert.equal(state.total, bytes.length);
+    assert.equal(state.notes, '');
+    assert.deepEqual(calls.slice(0, 4), [[latest, 'GET'], [raw, 'GET'], [assets, 'GET'], [exe, 'HEAD']]);
+    assert.equal(calls[4][1], 'HEAD');
+    update.start();
+    assert.equal((await finish(update)).state, 'ready');
+    assert.equal(await update.installerHash(), sha256);
+  }
+});
+
+test('a malformed or mismatched manifest cannot authorize an install or trigger a fallback', async t => {
+  const data = release('1.3.6');
+  const fetch = t.mock.method(globalThis, 'fetch');
+  for (const body of ['{', 'x'.repeat(96 * 1024 + 1), JSON.stringify(release('1.3.7')),
+    JSON.stringify({ ...data, notes: null }), JSON.stringify({ ...data, installer: { ...data.installer, sha256: null } })]) {
+    const { update } = setup(t, { query: undefined });
+    const calls = [];
+    fetch.mock.mockImplementation(async url => {
+      calls.push(url);
+      if (url === latest) return Response.redirect(tagPage);
+      return new Response(body);
+    });
+    assert.equal((await update.check()).state, 'error');
+    assert.deepEqual(calls, [latest, raw]);
+    assert.throws(update.start);
+  }
+});
+
+test('reject foreign and preview tags, redirects, ambiguous or missing digests and invalid lengths', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch');
+  for (const [tag, html, size] of [
+    ['https://github.com/other/repo/releases/tag/v1.3.6', row, '10'],
+    [tagPage + '-rc', row, '10'], [tagPage + '?test', row, '10'],
+    [tagPage, row, 'redirect'], [tagPage, row.replace(filename, 'other.exe'), '10'],
+    [tagPage, row + row, '10'], [tagPage, row.replace('</li>', '<b>sha256:' + sha256 + '</b></li>'), '10'],
+    [tagPage, row.replace(sha256, '') + row.replace(filename, 'other.exe'), '10'],
+    [tagPage, 'x'.repeat(256 * 1024) + row, '10'], [tagPage, row, '0'], [tagPage, row, '9000000000'],
+  ]) {
+    const { update } = setup(t, { query: undefined });
+    fetch.mock.mockImplementation(async url => {
+      if (url === latest) return Response.redirect(tag);
+      if (url === raw) return new Response(null, { status: 404 });
+      if (url === assets) return new Response(html);
+      if (size === 'redirect') return Response.redirect('https://example.org/installer.exe');
+      return new Response(null, { headers: { 'content-length': size } });
+    });
+    assert.equal((await update.check()).state, 'error');
+    assert.throws(update.start);
+    await assert.rejects(update.installerHash());
+  }
 });
 test('download on request only, revalidate on restart and reject replacement before launch', async t => {
   const { update, config, target } = setup(t);

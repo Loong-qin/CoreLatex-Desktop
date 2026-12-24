@@ -81,28 +81,23 @@ try {
             $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
             throw 'Invalid Microsoft WebView2 bootstrapper or signature'
         }
-        $archive = Join-Path (Resolve-Path out).Path 'CoreLatex-Windows-x64.zip'
+        # NSIS embeds this payload. It is not a separate release artifact.
+        $archive = Join-Path (Resolve-Path .cache).Path 'CoreLatex-Windows-x64.zip'
         $tempArchive = Join-Path (Resolve-Path .cache).Path ('payload-' + [Guid]::NewGuid().ToString('N') + '.zip')
         Push-Location .build
         try {
             & ../.cache/7za.exe a -tzip -mcu=on -mx=3 -mmt=6 -bsp0 $tempArchive '-xr!__pycache__' CoreLatex.exe Microsoft.Web.WebView2.Core.dll Microsoft.Web.WebView2.WinForms.dll WebView2Loader.dll WebView2-LICENSE.txt ThirdPartyNotices.txt Windows-使用说明.txt runtime/node runtime/CoreLatex.Isolate.exe server web
-            Assert-Exit 'Portable ZIP'
+            Assert-Exit 'Installer payload'
         } finally { Pop-Location }
         Move-Item -LiteralPath $tempArchive -Destination $archive -Force
+        # Invalidate the previous metadata before NSIS replaces the installer.
+        foreach ($file in 'out/update.json','out/SHA256SUMS.txt') {
+            if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
+        }
         & .cache/nsis/Bin/makensis.exe /V2 /INPUTCHARSET UTF8 setup.nsi
         Assert-Exit 'NSIS installer'
-        $files = @('out/CoreLatex-Windows-x64.zip','out/CoreLatex-Setup-x64.exe')
-        $assets = Get-Content ../server/src/services/desktopAssets.json -Raw | ConvertFrom-Json
-        foreach ($entry in $assets.PSObject.Properties.Value) {
-            $file = Join-Path 'out' $entry.name
-            if (Test-Path -LiteralPath $file) {
-                if ((Get-FileHash $file).Hash -ne $entry.sha256) { throw "Unexpected optional asset: $file" }
-                $files += $file
-            }
-        }
-        Get-FileHash -LiteralPath $files | ForEach-Object {
-            $_.Hash + '  ' + (Split-Path $_.Path -Leaf)
-        } | Set-Content -Encoding ascii out/SHA256SUMS.txt
+        & $node write-update.mjs
+        Assert-Exit 'Update manifest and checksums'
     }
 } finally {
     $env:VITE_CORELATEX_DESKTOP = $oldDesktop

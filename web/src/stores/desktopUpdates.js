@@ -5,6 +5,7 @@ import { api } from '../api.js';
 export const updateSettings = { name: 'settings', query: { tab: 'updates' } };
 const endpoint = '/api/desktop/updates';
 const checkInterval = 6 * 60 * 60 * 1000;
+const visitCacheDuration = 5 * 60 * 1000;
 const validStates = ['idle', 'checking', 'current', 'available', 'downloading', 'ready', 'error'];
 
 // The desktop service persists the last known release and the installer. Keep
@@ -25,6 +26,7 @@ export const useDesktopUpdatesStore = defineStore('desktop-updates', () => {
     && ['idle', 'checking', 'error'].includes(info.value.state));
   const error = computed(() => requestError.value || info.value.error || '');
   let poll, interval, active, command, retry;
+  let freshUntil = 0;
   let failures = 0;
   let stopped = false;
 
@@ -42,6 +44,10 @@ export const useDesktopUpdatesStore = defineStore('desktop-updates', () => {
       if (active !== controller) return;
       if (!validStates.includes(result?.state) || !result.currentVersion || typeof result.available !== 'boolean') {
         throw new Error('未能读取版本信息，请重试。');
+      }
+      if ((action === 'check' || info.value.state === 'checking') && !result.error
+        && ['current', 'available', 'ready'].includes(result.state)) {
+        freshUntil = Date.now() + visitCacheDuration;
       }
       info.value = result;
       requestError.value = '';
@@ -85,6 +91,9 @@ export const useDesktopUpdatesStore = defineStore('desktop-updates', () => {
     return command;
   }
   function check() { return run('check'); }
+  function checkOnVisit() {
+    if (error.value || Date.now() >= freshUntil) return check();
+  }
   function download() {
     if (available.value && !cachedOnly.value && !checking.value && !downloading.value && !ready.value) return run('download');
   }
@@ -110,5 +119,5 @@ export const useDesktopUpdatesStore = defineStore('desktop-updates', () => {
     active = null;
   }
   onScopeDispose(stop);
-  return { info, available, cachedOnly, checking, downloading, ready, pending, error, viewing, start, stop, check, download, cancel };
+  return { info, available, cachedOnly, checking, downloading, ready, pending, error, viewing, start, stop, check, checkOnVisit, download, cancel };
 });

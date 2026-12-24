@@ -12,11 +12,11 @@ SetDatablockOptimize off
 Var verifyOnly
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
-VIProductVersion "1.3.5.0"
+VIProductVersion "1.3.6.0"
 VIAddVersionKey "ProductName" "CoreLatex"
-VIAddVersionKey "ProductVersion" "1.3.5"
+VIAddVersionKey "ProductVersion" "1.3.6"
 VIAddVersionKey "FileDescription" "CoreLatex Windows 安装程序"
-VIAddVersionKey "FileVersion" "1.3.5"
+VIAddVersionKey "FileVersion" "1.3.6"
 VIAddVersionKey "LegalCopyright" "CoreLatex"
 !define MUI_ICON ".cache\CoreLatex.ico"
 !define MUI_UNICON ".cache\CoreLatex.ico"
@@ -92,14 +92,14 @@ Section "CoreLatex"
   IfErrors unpackFailed
   InitPluginsDir
   DetailPrint "正在解压 CoreLatex…"
-  File /oname=$PLUGINSDIR\CoreLatex.zip "out\CoreLatex-Windows-x64.zip"
+  File /oname=$PLUGINSDIR\CoreLatex.zip ".cache\CoreLatex-Windows-x64.zip"
   ClearErrors
   nsExec::Exec '"$SYSDIR\tar.exe" -xf "$PLUGINSDIR\CoreLatex.zip" -C "$INSTDIR"'
   Pop $0
   IfErrors unpackFailed
   StrCmp $0 0 unpacked
   unpackFailed:
-    MessageBox MB_ICONSTOP|MB_OK "解压失败。请检查磁盘空间和 Windows tar.exe，或使用免安装 ZIP。" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "解压失败。请检查磁盘空间和 Windows tar.exe 是否可用，再重新运行安装程序。" /SD IDOK
     SetErrorLevel 2
     Abort
   unpacked:
@@ -154,7 +154,7 @@ Section "CoreLatex"
   CreateShortcut "$SMPROGRAMS\CoreLatex.lnk" "$INSTDIR\CoreLatex.exe"
   CreateShortcut "$DESKTOP\CoreLatex.lnk" "$INSTDIR\CoreLatex.exe"
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "CoreLatex"
-  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.3.5"
+  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.3.6"
   WriteRegStr HKCU "${PROFILEKEY}" "DataLocation" "$ProfileDir"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\CoreLatex.exe"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"

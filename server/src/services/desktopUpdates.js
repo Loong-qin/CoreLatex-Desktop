@@ -4,9 +4,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DATA_DIR } from '../config.js';
 import { HttpError } from '../util.js';
 import { directory } from './desktopPackageTools.js';
-import { downloadVerified, projectUrl } from './desktopDownloads.js';
+import { assetUrl, downloadVerified, openAsset, projectUrl } from './desktopDownloads.js';
 
-const latest = 'https://api.github.com/repos/Loong-qin/CoreLatex-Desktop/releases/latest';
+const source = 'https://raw.githubusercontent.com/Loong-qin/CoreLatex-Desktop/refs/tags/';
+const releases = projectUrl + '/releases';
+const headers = { 'User-Agent': 'CoreLatex-Desktop', 'Cache-Control': 'no-cache' };
 const installer = 'CoreLatex-Setup-x64.exe';
 const stable = /^(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/;
 const invalid = () => new HttpError(502, '发布信息不完整或缺少已校验的 Windows x64 安装包，请稍后重试。');
@@ -21,37 +23,91 @@ export function newer(candidate, current) {
 }
 
 function release(data, current) {
-  const tag = data?.tag_name;
-  if (typeof tag !== 'string' || !tag.startsWith('v') || !stable.test(tag.slice(1)) ||
-      data.draft !== false || data.prerelease !== false) throw invalid();
-  const latestVersion = tag.slice(1);
+  const latestVersion = data?.version;
+  if (typeof latestVersion !== 'string' || !stable.test(latestVersion)) throw invalid();
+  const tag = 'v' + latestVersion;
   const available = newer(latestVersion, current);
-  const info = { latestVersion, available, releaseUrl: projectUrl + '/releases/tag/' + tag,
-    notes: typeof data.body === 'string' ? data.body.slice(0, 12000) : '',
-    publishedAt: Number.isFinite(Date.parse(data.published_at)) ? new Date(data.published_at).toISOString() : null };
+  const info = { latestVersion, available, releaseUrl: releases + '/tag/' + tag, notes: '', publishedAt: null };
   if (!available) return { info };
-  const asset = data.assets?.find(a => a.name === installer && a.state === 'uploaded');
-  if (!asset || asset.browser_download_url !== projectUrl + '/releases/download/' + tag + '/' + installer ||
-      !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > 2 ** 31 ||
-      !/^sha256:[0-9a-f]{64}$/.test(asset.digest)) throw invalid();
-  return { info, spec: { tag, name: installer, bytes: asset.size, sha256: asset.digest.slice(7) } };
+  const asset = data.installer;
+  if (asset?.name !== installer || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > 2 ** 31 ||
+      typeof asset.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(asset.sha256)) throw invalid();
+  if (data.notes !== undefined || data.releaseDate !== undefined) {
+    const { notes, releaseDate } = data;
+    if (!Array.isArray(notes) || !notes.length || notes.length > 100 ||
+        notes.some(note => typeof note !== 'string' || !note.trim()) ||
+        typeof releaseDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate) ||
+        !Number.isFinite(Date.parse(releaseDate))) throw invalid();
+    info.publishedAt = new Date(releaseDate).toISOString();
+    info.notes = notes.map(note => '• ' + note).join('\n');
+    if (!info.publishedAt.startsWith(releaseDate) || info.notes.length > 12000) throw invalid();
+  }
+  // Only the pinned tag and our fixed filename determine the download URL.
+  return { info, spec: { tag, name: installer, bytes: asset.size, sha256: asset.sha256.toLowerCase() } };
 }
 
-async function fetchRelease() {
-  const res = await fetch(latest, { redirect: 'error', signal: AbortSignal.timeout(12000),
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'CoreLatex-Desktop', 'Cache-Control': 'no-cache' } });
-  if (!res.ok) {
-    await res.body?.cancel();
-    if ([403, 429].includes(res.status)) throw new HttpError(429, 'GitHub 暂时限制了检查频率，请稍后再试。');
-    throw new HttpError(502, '无法获取 GitHub 更新信息（HTTP ' + res.status + '），请稍后重试。');
-  }
+async function readLimited(res, limit) {
   const parts = [];
   let size = 0;
   for await (const chunk of res.body) {
-    if ((size += chunk.length) > 1024 ** 2) throw invalid();
+    if ((size += chunk.length) > limit) throw invalid();
     parts.push(chunk);
   }
-  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+  return Buffer.concat(parts).toString('utf8');
+}
+
+// GitHub also publishes a digest for each asset on the release page. Use it
+// only if the tagged source is unreachable, never to override bad metadata.
+async function publicInstaller(tag) {
+  const signal = AbortSignal.timeout(18000);
+  const page = await fetch(releases + '/expanded_assets/' + tag, { headers, signal, redirect: 'error' });
+  if (page.status !== 200) {
+    await page.body?.cancel();
+    throw invalid();
+  }
+  const address = assetUrl({ tag, name: installer });
+  const href = 'href="' + new URL(address).pathname + '"';
+  const html = await readLimited(page, 256 * 1024);
+  const entries = html.split(/<li\b/i).slice(1).map(item => item.split('</li>')[0])
+    .filter(item => item.includes(href));
+  if (entries.length !== 1) throw invalid();
+  const digests = [...entries[0].matchAll(/>\s*sha256:([a-f0-9]{64})\s*</gi)];
+  if (digests.length !== 1) throw invalid();
+  const head = await openAsset(address, 0, signal, 'HEAD');
+  await head.body?.cancel();
+  if (head.status !== 200) throw invalid();
+  return { name: installer, size: Number(head.headers.get('content-length')), sha256: digests[0][1] };
+}
+
+// Resolve GitHub's public stable-release redirect once, so a concurrent
+// publication cannot mix versions. Current installs need just this one call.
+async function publicRelease(currentVersion) {
+  const latest = releases + '/latest';
+  const response = await fetch(latest, { headers, signal: AbortSignal.timeout(12000), redirect: 'manual' });
+  await response.body?.cancel();
+  const location = response.headers.get('location');
+  if (![301, 302, 303, 307, 308].includes(response.status) || !location) throw new Error('No release redirect');
+  const url = new URL(location, latest);
+  const tag = url.pathname.split('/').at(-1);
+  const version = tag.slice(1);
+  if (!tag.startsWith('v') || !stable.test(version) || url.href !== releases + '/tag/' + tag) throw invalid();
+  if (!newer(version, currentVersion)) return { version };
+
+  const res = await fetch(source + tag + '/desktop/update.json', {
+    headers, signal: AbortSignal.timeout(10000), redirect: 'error',
+  }).catch(() => null);
+  if (res?.status !== 200) {
+    await res?.body?.cancel();
+    return { version, installer: await publicInstaller(tag) };
+  }
+  let data;
+  try {
+    data = JSON.parse(await readLimited(res, 96 * 1024));
+  } catch {
+    throw invalid();
+  }
+  if (data?.version !== version || !data.notes || !data.releaseDate) throw invalid();
+  return data;
 }
 
 async function verified(file, spec) {
@@ -62,12 +118,12 @@ async function verified(file, spec) {
   return hash.digest('hex') === spec.sha256;
 }
 
-export function createUpdater({ currentVersion, root = DATA_DIR, query = fetchRelease, download = downloadVerified }) {
+export function createUpdater({ currentVersion, root = DATA_DIR, query = () => publicRelease(currentVersion), download = downloadVerified }) {
   if (!stable.test(currentVersion)) throw new Error('无效的桌面版本号');
   const dir = () => directory(root, 'updates');
   const target = () => path.join(dir(), installer);
   const cache = () => path.join(dir(), 'latest.json');
-  const state = { currentVersion, latestVersion: null, checkedAt: null, available: false,
+  const state = { currentVersion, latestVersion: null, available: false,
     releaseUrl: projectUrl + '/releases', notes: '', publishedAt: null, state: 'idle', error: '', received: 0, total: 0 };
   const status = () => ({ ...state });
   let checking, transfer, controller, spec;
@@ -83,9 +139,9 @@ export function createUpdater({ currentVersion, root = DATA_DIR, query = fetchRe
     const file = cache();
     const stat = fs.lstatSync(file);
     if (stat.isFile() && stat.size < 128 * 1024) {
-      const { version, checkedAt } = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (typeof version === 'string' && stable.test(version) && Number.isFinite(Date.parse(checkedAt))) {
-        Object.assign(state, { latestVersion: version, available: newer(version, currentVersion), checkedAt,
+      const { version } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (typeof version === 'string' && stable.test(version)) {
+        Object.assign(state, { latestVersion: version, available: newer(version, currentVersion),
           releaseUrl: projectUrl + '/releases/tag/v' + version });
       }
     }
@@ -98,11 +154,11 @@ export function createUpdater({ currentVersion, root = DATA_DIR, query = fetchRe
       const result = release(await query(), currentVersion);
       const ready = result.spec && await verified(target(), result.spec);
       spec = result.spec;
-      Object.assign(state, result.info, { checkedAt: new Date().toISOString(), total: spec?.bytes || 0,
+      Object.assign(state, result.info, { total: spec?.bytes || 0,
         received: ready ? spec.bytes : 0, state: ready ? 'ready' : spec ? 'available' : 'current' });
       try {
         const tmp = cache() + '.' + randomUUID();
-        fs.writeFileSync(tmp, JSON.stringify({ version: state.latestVersion, checkedAt: state.checkedAt }), { flag: 'wx' });
+        fs.writeFileSync(tmp, JSON.stringify({ version: state.latestVersion }), { flag: 'wx' });
         fs.renameSync(tmp, cache());
         if (!spec) fs.unlinkSync(target());
       } catch { /* A read-only cache must not suppress a live result. */ }

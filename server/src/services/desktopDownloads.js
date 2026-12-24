@@ -10,7 +10,7 @@ export const assetUrl = spec => projectUrl + '/releases/download/' + spec.tag + 
 
 // Only application-selected GitHub release assets, including their HTTPS CDN
 // redirects. Never forward credentials, proxy headers or project input.
-async function openAsset(address, offset, signal) {
+export async function openAsset(address, offset, signal, method = 'GET') {
   let url = new URL(address);
   for (let i = 0; i < 6; i++) {
     if (url.protocol !== 'https:' || url.port || url.username || url.password ||
@@ -18,7 +18,7 @@ async function openAsset(address, offset, signal) {
       throw new HttpError(422, '下载地址无效。');
     const headers = { 'Accept-Encoding': 'identity', 'User-Agent': 'CoreLatex-Desktop' };
     if (offset) headers.Range = 'bytes=' + offset + '-';
-    const response = await fetch(url, { redirect: 'manual', headers, signal });
+    const response = await fetch(url, { method, redirect: 'manual', headers, signal });
     const next = response.headers.get('location');
     if (response.status < 300 || response.status >= 400 || !next) return response;
     await response.body?.cancel();

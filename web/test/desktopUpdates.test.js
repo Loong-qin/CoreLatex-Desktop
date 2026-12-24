@@ -26,7 +26,7 @@ vi.mock('../src/components/editor/OutlinePanel.vue', () => ({ default: () => nul
 const endpoint = '/api/desktop/updates';
 const release = {
   state: 'available', currentVersion: '1.3.4', latestVersion: '1.3.5', available: true,
-  checkedAt: '2026-12-01T00:10:20.000Z', publishedAt: '2026-11-30T06:00:00.000Z',
+  publishedAt: '2026-11-30T06:00:00.000Z',
   releaseUrl: 'https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.3.5',
   notes: '修复预览问题\n<img src="no-remote-load">', received: 0, total: 100, error: '',
 };
@@ -124,7 +124,45 @@ it('blocks the host update flush on a failed autosave and allows a retry on the 
   expect(put).toHaveBeenCalledTimes(2);
 });
 
-it('restores the previous badge at startup, keeps it after dismissal and errors, and checks on each visit', async () => {
+it('reuses a successful startup check across tab visits and always honors a manual check', async () => {
+  await mount(App);
+  await vi.waitFor(() => expect(updates.info.state).toBe('available'));
+  await vi.waitFor(() => expect(updates.checking).toBe(false));
+  button('设置').click();
+  await vi.waitFor(() => expect(button('版本与管理')).toBeTruthy());
+  for (let visit = 0; visit < 2; visit++) {
+    if (visit) {
+      button('外观').click();
+      await nextTick();
+      expect(updates.viewing).toBe(false);
+    }
+    button('版本与管理').click();
+    await vi.waitFor(() => expect(button('检查更新')?.disabled).toBe(false));
+    expect(post).toHaveBeenCalledTimes(1);
+  }
+  post.mockResolvedValueOnce(current);
+  button('检查更新').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('已是最新版本'));
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
+it('refreshes on a visit after five minutes and immediately after a failed check', async () => {
+  vi.useFakeTimers();
+  await updates.check();
+  await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+  await updates.checkOnVisit();
+  expect(post).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  await updates.checkOnVisit();
+  expect(post).toHaveBeenCalledTimes(2);
+  post.mockRejectedValueOnce(new Error('离线'));
+  await updates.check();
+  await updates.checkOnVisit();
+  expect(post).toHaveBeenCalledTimes(4);
+  expect(updates.error).toBe('');
+});
+
+it('restores the previous badge at startup, keeps it after dismissal and errors, and retries on each failed visit', async () => {
   const check = Promise.withResolvers();
   post.mockReturnValueOnce(check.promise).mockResolvedValue({ ...release, state: 'error', error: '无法连接发布服务' });
   await mount(App);
@@ -151,6 +189,15 @@ it('restores the previous badge at startup, keeps it after dismissal and errors,
   await vi.waitFor(() => expect(root.textContent).toContain('已是最新版本'));
   expect(root.querySelector('.update-dot')).toBeNull();
   expect(post.mock.calls.map(([path]) => path)).toEqual(Array(4).fill(endpoint + '/check'));
+});
+
+it.each([null, '2026-12-01T00:10:20.000Z'])('shows only the publication date when checkedAt is %s', async checkedAt => {
+  get.mockResolvedValueOnce({ ...release, checkedAt });
+  post.mockResolvedValueOnce({ ...release, checkedAt });
+  await mount();
+  await vi.waitFor(() => expect(button('检查更新')?.disabled).toBe(false));
+  expect(root.textContent).not.toMatch(/上次检查|暂无记录/);
+  expect([...root.querySelectorAll('time')].map(time => time.dateTime)).toEqual([release.publishedAt]);
 });
 
 it('opens the version tab from the non-blocking notice and keeps the release notes inert', async () => {

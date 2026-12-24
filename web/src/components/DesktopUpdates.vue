@@ -32,11 +32,10 @@ const status = computed(() => {
   if (updates.error) return '暂时无法检查更新';
   return info.value.state === 'current' ? '已是最新版本' : '尚未检查更新';
 });
-function formatTime(iso, dateOnly = false) {
+function formatReleaseDate(iso) {
   if (!iso || !Number.isFinite(Date.parse(iso))) return '';
-  return new Date(iso).toLocaleString('zh-CN', {
+  return new Date(iso).toLocaleDateString('zh-CN', {
     year: 'numeric', month: 'long', day: 'numeric',
-    ...(!dateOnly && { hour: '2-digit', minute: '2-digit', hour12: false }),
   });
 }
 async function install() {
@@ -66,7 +65,7 @@ async function install() {
 
 onMounted(() => {
   updates.viewing = true;
-  void updates.check();
+  void updates.checkOnVisit();
 });
 onBeforeUnmount(() => { updates.viewing = false; });
 </script>
@@ -74,10 +73,7 @@ onBeforeUnmount(() => { updates.viewing = false; });
 <template>
   <section class="desktop-updates" aria-labelledby="updates-heading">
     <header>
-      <div>
-        <h2 id="updates-heading">版本与管理</h2>
-        <p>上次检查 <time v-if="info.checkedAt" :datetime="info.checkedAt">{{ formatTime(info.checkedAt) }}</time><span v-else>暂无记录</span></p>
-      </div>
+      <h2 id="updates-heading">版本与管理</h2>
       <el-button :icon="Refresh" :loading="updates.checking"
         :disabled="updates.downloading || !!updates.pending || confirming"
         @click="installError = ''; updates.check()">
@@ -127,7 +123,7 @@ onBeforeUnmount(() => { updates.viewing = false; });
     <section v-if="info.notes || info.publishedAt" class="release-notes" aria-labelledby="notes-heading">
       <div class="release-row">
         <h3 id="notes-heading">发行说明 <span v-if="info.latestVersion">{{ info.latestVersion }}</span></h3>
-        <time v-if="info.publishedAt" :datetime="info.publishedAt">{{ formatTime(info.publishedAt, true) }}</time>
+        <time v-if="info.publishedAt" :datetime="info.publishedAt">{{ formatReleaseDate(info.publishedAt) }}</time>
       </div>
       <p v-if="info.notes" class="notes">{{ notes }}</p>
       <p v-else>此版本未提供发行说明。</p>
@@ -146,11 +142,11 @@ h2, h3, p { margin: 0; }
 h2 { font-size: 17px; font-weight: 600; letter-spacing: -.3px; }
 h3 { font-size: 14px; font-weight: 600; }
 p, time { color: var(--fg-dim); font-size: 12px; line-height: 1.75; }
-header p, .version-summary p, .release-version p { margin-top: 4px; }
+.version-summary p, .release-version p { margin-top: 4px; }
 strong, .transfer { font-variant-numeric: tabular-nums; }
 strong { margin-left: 4px; font-weight: 600; color: var(--fg); }
 .version-summary {
-  margin-top: 22px; padding: 20px; gap: 14px; border-radius: 12px;
+  margin-top: 16px; padding: 20px; gap: 14px; border-radius: 12px;
   border: 1px solid var(--border); background: var(--desk-sheen, none), var(--glass-inset);
   box-shadow: var(--glass-highlight);
 }
