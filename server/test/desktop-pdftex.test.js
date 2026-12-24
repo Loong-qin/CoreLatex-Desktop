@@ -36,7 +36,8 @@ test('keep diagnostics from the terminal without duplicating the transcript', ()
 
 const runtime = process.env.CORELATEX_RUNTIME_DIR || fileURLToPath(new URL('../../desktop/.build/runtime', import.meta.url));
 test('bundled pdfLaTeX embeds T1/TS1 fonts, resolves citations and protects the last good PDF', {
-  skip: process.platform !== 'win32' || !fs.existsSync(path.join(runtime, 'CoreLatex.Isolate.exe')),
+  skip: process.platform !== 'win32' || !fs.existsSync(path.join(runtime, 'CoreLatex.Isolate.exe')) ||
+    !fs.existsSync(path.join(runtime, 'tex/bin/windows/pdflatex.exe')),
   timeout: 120_000,
 }, async t => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'CoreLatex 字体测试 '));

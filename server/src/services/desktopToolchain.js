@@ -23,15 +23,23 @@ function absoluteDirectory(value) {
     && (process.platform !== 'win32' || /^[A-Za-z]:[\\/]/.test(value)) ? path.normalize(value) : '';
 }
 
+export const toolsRoot = path.join(DATA_DIR, 'runtime', 'tools');
+function optionalTool(name, dir, command) {
+  const root = path.join(toolsRoot, name);
+  const bin = path.join(root, dir);
+  if (!desktop || !hasExe(bin, command)) return '';
+  checkedDirectory(root);
+  return checkedDirectory(bin);
+}
 export function desktopPaths() {
   const root = absoluteDirectory(process.env.CORELATEX_RUNTIME_DIR);
   const find = (candidates, names) => root && candidates.map(dir => path.join(root, dir))
     .find(dir => names.some(name => hasExe(dir, name))) || '';
-  const tex = find(['tex/bin/windows', 'tex/bin', 'tex'], texEngines);
+  const tex = desktop && managedBin('system') || find(['tex/bin/windows', 'tex/bin', 'tex'], texEngines);
   return {
     tex,
-    poppler: find(['poppler/Library/bin', 'poppler/bin', 'poppler'], pdfTools),
-    python: find(['python'], ['python']),
+    poppler: optionalTool('poppler', 'Library/bin', 'pdfinfo') || find(['poppler/Library/bin', 'poppler/bin', 'poppler'], pdfTools),
+    python: optionalTool('python', '', 'python') || find(['python'], ['python']),
   };
 }
 
@@ -54,7 +62,8 @@ export function desktopExecutable(command) {
     : name === 'python' ? paths.python : '';
   if (requested && (!dir || path.relative(requested, dir))) throw new HttpError(409, '所选 TeX 版本未安装。');
   if (!hasExe(dir, name)) {
-    const error = new HttpError(503, '桌面版找不到 ' + name + '.exe，请检查运行环境或修复安装。');
+    const tool = name === 'python' ? 'Python' : pdfTools.includes(name) ? 'Poppler' : 'TeX Live';
+    const error = new HttpError(503, '请先在设置的「运行环境」中下载 ' + tool + '。');
     error.code = 'ENOENT';
     throw error;
   }
@@ -111,33 +120,44 @@ export function desktopLaunch(command, args, { cwd, env, pythonHome, pythonProje
     /^corelatex-(figure|pdf)-preview-[\w-]+$/.test(path.relative(os.tmpdir(), read))
     ? path.join(read, 'profile') : path.join(DATA_DIR, 'runtime', tool, scope));
   const childEnv = desktopEnvironment(path.dirname(exe), { home, python: !!pythonHome, overrides: env });
+  if (tool !== 'tex' && under(toolsRoot, exe)) childEnv.CORELATEX_TOOLS_DIR = toolsRoot;
   if (tool === 'python' && pythonProjectId != null) {
     if (!/^[1-9]\d*$/.test(String(pythonProjectId))) throw new HttpError(400, '脚本项目标识无效。');
     const site = path.join(DATA_DIR, 'runtime', 'python', String(pythonProjectId), 'site-packages');
     if (fs.existsSync(site)) childEnv.CORELATEX_PYTHON_SITE = checkedDirectory(site);
   }
   if (tool === 'tex') {
-    // TL 2025 luaotfload opens the absolute path of ScriptExtensions.txt.
+    // TL 2024 and 2025 luaotfload opens the absolute path of ScriptExtensions.txt.
     // The broker still grants project-scoped read access, with no shell escape.
-    if (name === 'lualatex' && version === 'system') childEnv.openin_any = 'r';
+    const lua2024 = name === 'lualatex' && version === '2024';
+    if (lua2024 || (name === 'lualatex' && version === 'system')) childEnv.openin_any = 'r';
     // Some Windows TeX engines decode non-ASCII environment paths using a
     // different code page. Drop the common prefix (including the user's
     // installation folder) when we can express the same tree in ASCII.
     const tree = path.resolve(path.dirname(exe), '../..');
     const relative = path.relative(cwd || home, tree);
-    // LuaTeX accepts Unicode and its font loader needs absolute paths to
-    // avoid listing the parent directories outside the AppContainer.
-    const useRelative = name !== 'lualatex' && /[^\x00-\x7f]/.test(tree) && relative && !path.isAbsolute(relative)
+    const useRelative = (name !== 'lualatex' || lua2024) && /[^\x00-\x7f]/.test(tree) && relative && !path.isAbsolute(relative)
       && !/[^\x00-\x7f]/.test(relative);
     const tex = (useRelative ? relative : tree).split(path.sep).join('/');
     Object.assign(childEnv, {
       TEXMFROOT: tex, TEXMFCNF: tex + ';' + tex + '/texmf-dist/web2c', TEXMFLOCAL: tex + '/texmf-local',
     });
     const packages = extraTree(version);
+    // TL 2024 decodes Unicode environment paths differently for format lookup
+    // and for luaotfload. Its cache needs a writable relative path, but its
+    // font scanner requires absolute paths to avoid listing project ancestors.
+    if (lua2024 && useRelative && cwd && outputDir) {
+      childEnv.TEXMFCACHE = path.relative(cwd, outputDir).replaceAll('\\', '/') || '.';
+      for (const [key, type] of [['OPENTYPEFONTS', 'opentype'], ['TTFONTS', 'truetype'], ['AFMFONTS', 'afm'], ['T1FONTS', 'type1']]) {
+        const dirs = [path.join(tree, 'texmf-dist'), packages]
+          .map(base => path.join(base, 'fonts', type)).filter(dir => fs.existsSync(dir));
+        childEnv[key] = ['.', ...dirs.map(dir => dir.replaceAll('\\', '/') + '//'), '$SystemRoot/fonts//'].join(';');
+      }
+    }
     if (fs.existsSync(packages)) {
       checkedDirectory(packages);
       const rel = path.relative(cwd || home, packages);
-      childEnv.TEXMFHOME = (name !== 'lualatex' && rel && !path.isAbsolute(rel) && /^[\x00-\x7f]+$/.test(rel)
+      childEnv.TEXMFHOME = ((name !== 'lualatex' || lua2024) && rel && !path.isAbsolute(rel) && /^[\x00-\x7f]+$/.test(rel)
         ? rel : packages).replaceAll('\\', '/');
     }
   }
@@ -177,8 +197,8 @@ export function decodeSynctex(bytes) {
 }
 
 function desktopFonts(home, windows, texBin) {
-  const fonts = path.resolve(texBin, '../..', 'texmf-dist', 'fonts');
-  const dirs = [path.join(windows, 'Fonts'), path.join(fonts, 'opentype'), path.join(fonts, 'truetype')];
+  const fonts = texBin && path.resolve(texBin, '../..', 'texmf-dist', 'fonts');
+  const dirs = [path.join(windows, 'Fonts'), ...(fonts ? [path.join(fonts, 'opentype'), path.join(fonts, 'truetype')] : [])];
   const cache = path.join(home, 'font-cache');
   fs.mkdirSync(cache, { recursive: true });
   const xml = value => value.replaceAll('\\', '/').replaceAll('&', '&amp;').replaceAll('<', '&lt;');

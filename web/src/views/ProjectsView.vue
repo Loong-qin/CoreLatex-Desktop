@@ -11,6 +11,7 @@ import { projectPath, navigateProjectLink } from '../lib/projectNavigation.js';
 import { PROJECT_VIEWS, viewQuery, usagePercent, projectActions, formatTokens } from '../lib/projectUtils.js';
 import { Setting, DataBoard, SwitchButton, Document, User, Clock, MoreFilled, Search, Plus, TopRight, FolderOpened, Share, Box, Delete, TrendCharts, Timer, MagicStick } from '@element-plus/icons-vue';
 import BrandMark from '../components/BrandMark.vue';
+import DesktopUpdateDot from '../components/DesktopUpdateDot.vue';
 import ProjectWelcome from '../components/ProjectWelcome.vue';
 import TokenUsageBreakdown from '../components/TokenUsageBreakdown.vue';
 const StatsPanel = defineAsyncComponent(() => import('../components/StatsPanel.vue'));
@@ -418,7 +419,9 @@ function logout() {
           @click="chooseView(v.key)"
         ><el-icon class="nav-icon" aria-hidden="true"><component :is="NAV_ICONS[v.key]" /></el-icon>{{ v.label }}</button>
         <button class="nav-item" :class="{ active: view === 'stats' }" :aria-current="view === 'stats' ? 'page' : undefined" title="查看完整数据统计" @click="chooseView('stats')"><el-icon class="nav-icon" aria-hidden="true"><TrendCharts /></el-icon>数据统计</button>
-        <button v-if="DESKTOP" class="nav-item" aria-label="设置" :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" @click="view = 'settings'"><el-icon class="nav-icon" aria-hidden="true"><Setting /></el-icon>设置</button>
+        <button v-if="DESKTOP" class="nav-item" aria-label="设置" :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" @click="view = 'settings'">
+          <el-icon class="nav-icon" aria-hidden="true"><Setting /></el-icon>设置<DesktopUpdateDot />
+        </button>
       </nav>
 
       <el-divider />

@@ -8,7 +8,7 @@ import { useUiStore } from '../../stores/ui.js';
 import { useAgentStore } from '../../stores/agent.js';
 import { api, getToken } from '../../api.js';
 import { DESKTOP } from '../../lib/platform.js';
-import { engineNames, runtimeSettings, useDesktopTexStore, versionLabel } from '../../stores/desktopTex.js';
+import { available, engineNames, runtimeSettings, useDesktopTexStore, versionLabel } from '../../stores/desktopTex.js';
 import { useProjectContext } from '../../lib/projectContext.js';
 import { hasScrollLayout } from '../../lib/retainedScroll.js';
 import { loadPdf, renderPage } from '../../lib/pdfDocument.js';
@@ -134,7 +134,7 @@ const buildSummary = computed(() => {
   const status = { running: '编译中', success: '编译成功', failed: '编译失败' }[build.status] || '编译设置';
   const projectVersion = desktopTex?.runtimeFor(texVersion.value)?.version || texVersion.value;
   const changed = id !== engine.value || item.version !== projectVersion;
-  return `${changed && !running.value ? '上次' : ''}${status} · ${engineNames[id] || id} · ${versionLabel(item, true)}`;
+  return `${changed && !running.value ? '上次' : ''}${status} · ${engineNames[id] || id} · ${versionLabel(item)}`;
 });
 const hasPdf = computed(() => !!pdfDoc.value);
 const issues = computed(() => [
@@ -961,7 +961,7 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
           <span v-if="store.compile.warnings.length" class="cnt warning">{{ store.compile.warnings.length }} 个警告</span>
         </button>
         <button v-if="store.compile.logUrl" type="button" class="ghost small" @click="store.setRightTab('log')">查看日志</button>
-        <router-link v-if="DESKTOP && store.compile.status === 'failed'" :to="runtimeSettings">运行环境</router-link>
+        <router-link v-if="DESKTOP && store.compile.status === 'failed'" :to="runtimeSettings(texVersion)">运行环境</router-link>
       </div>
       <div v-show="!issuesCollapsed" class="issues-body">
         <div v-if="store.compile.status === 'failed' && store.compile.pdfUrl" class="previous-pdf">当前预览保留上次成功编译的 PDF。</div>
@@ -1001,6 +1001,8 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
       <div v-else-if="!hasPdf" class="placeholder muted">
         <template v-if="store.compile.status === 'failed'">编译失败，请根据错误信息修改后重试</template>
         <template v-else-if="running">正在编译…</template>
+        <button v-else-if="desktopTex?.desktop && !available(desktopTex.runtimeFor(texVersion))" type="button"
+          class="ghost" @click="store.setRightTab('info')">选择或下载 TeX Live</button>
         <template v-else>{{ DESKTOP ? '点击顶栏的「编译」生成 PDF' : '点击重新编译生成 PDF' }}</template>
       </div>
       <div v-show="hasPdf" class="pages">
@@ -1050,7 +1052,7 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
 }
 .toolbar .small { padding: 3px 8px; white-space: nowrap; }
 .build-result, .recompile { display: inline-flex; align-items: center; gap: 5px; }
-.build-result { width: 240px; max-width: 100%; min-width: 0; color: var(--fg-dim); }
+.build-result { width: max-content; max-width: 100%; min-width: 0; color: var(--fg-dim); }
 .build-result .ui-icon, .recompile .ui-icon { width: 14px; height: 14px; }
 .build-result span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .recompile span { width: 4em; }

@@ -3,11 +3,15 @@ import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { Download, Refresh } from '@element-plus/icons-vue';
 import { api } from '../../api.js';
 import { useEditorStore } from '../../stores/editor.js';
+import { useDesktopTexStore } from '../../stores/desktopTex.js';
 import { useUiStore } from '../../stores/ui.js';
+import DesktopToolInstall from '../DesktopToolInstall.vue';
 
 // This component belongs to the project, outside the transient compiler menu.
 // Closing the dialog does not interrupt an installation or send it twice.
 const store = useEditorStore();
+const tex = useDesktopTexStore();
+const python = computed(() => tex.tools.python);
 const ui = useUiStore();
 const { projectId, projectVersion } = store;
 const endpoint = `/api/projects/${encodeURIComponent(projectId)}/python/packages`;
@@ -38,7 +42,7 @@ async function refresh() {
 }
 
 async function request(action, pkg) {
-  if (busy.value || !current()) return;
+  if (!python.value?.available || busy.value || !current()) return;
   if (action === 'install' && !canInstall.value) return;
   if (action === 'remove' && (store.readOnly || !pkg.managed || pkg.bundled || pkg.requiredBy?.length)) return;
   busy.value = action;
@@ -66,8 +70,10 @@ async function request(action, pkg) {
   }
 }
 
-watch(() => store.pythonPackagesOpen, open => {
-  if (open && !busy.value) {
+watch([() => store.pythonPackagesOpen, () => python.value?.available], ([open, available]) => {
+  if (!open) return;
+  if (!tex.desktop && !tex.error) void tex.load();
+  if (available && !busy.value) {
     filter.value = '';
     void request('load');
   }
@@ -79,7 +85,18 @@ onBeforeUnmount(() => controller.abort());
 <template>
   <el-dialog v-model="store.pythonPackagesOpen" title="Python 依赖" width="min(600px, calc(100vw - 32px))"
     append-to-body align-center :close-on-click-modal="false" destroy-on-close>
-    <section class="python-packages" aria-label="项目 Python 依赖" :aria-busy="!!busy">
+    <section v-if="!python?.available" class="python-packages" aria-label="安装 Python">
+      <template v-if="python">
+        <p>安装 Python 后即可管理此项目的依赖。</p>
+        <DesktopToolInstall :item="python" />
+      </template>
+      <template v-else-if="tex.error">
+        <p role="alert">{{ tex.error }}</p>
+        <el-button :icon="Refresh" :disabled="tex.loading" @click="tex.load">重新检测</el-button>
+      </template>
+      <p v-else role="status">正在检测 Python…</p>
+    </section>
+    <section v-else class="python-packages" aria-label="项目 Python 依赖" :aria-busy="!!busy">
       <p>「{{ store.project?.name }}」的工作区脚本共用这个隔离环境。额外安装的包仅供本项目使用。</p>
       <code v-if="root" class="environment-path">{{ root }}</code>
       <form v-if="!store.readOnly" @submit.prevent="request('install')">

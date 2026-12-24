@@ -1,11 +1,14 @@
 <script setup>
 import { computed, onMounted } from 'vue';
-import { CircleCheck, Warning, Refresh, Document, Reading, Aim, Monitor, Picture, Lock } from '@element-plus/icons-vue';
+import { useRoute } from 'vue-router';
+import { CircleCheck, Warning, Refresh, Reading, Aim, Lock } from '@element-plus/icons-vue';
 import { useDesktopTexStore } from '../stores/desktopTex.js';
 import DesktopTexVersions from './DesktopTexVersions.vue';
+import DesktopToolInstall from './DesktopToolInstall.vue';
 import DesktopPackages from './DesktopPackages.vue';
 
 const tex = useDesktopTexStore();
+const route = useRoute();
 const services = computed(() => {
   const env = tex.desktop;
   if (!env) return [];
@@ -14,12 +17,10 @@ const services = computed(() => {
     { name: 'Windows AppContainer 启动组件', icon: Lock, ready: isolation,
       detail: isolation ? '脚本和 TeX 编译都需要隔离环境。无法建立隔离时，任务将停止。'
         : '缺少隔离启动组件，无法运行脚本或编译。请修复安装后重新检测。' },
-    ...(!tex.versions.length ? [{ name: 'TeX Live', icon: Document, ready: !!env.engines.length,
-      detail: env.engines.join(' · ') || '未找到编译引擎，请修复安装后重新检测。' }] : []),
-    { name: 'BibTeX', icon: Reading, ready: env.bibtex, detail: '处理文献引用与参考文献列表' },
-    { name: 'SyncTeX', icon: Aim, ready: env.synctex, detail: '在源码和 PDF 之间双向定位' },
-    { name: 'Poppler', icon: Picture, ready: env.poppler, detail: '生成 PDF 插图与页面预览' },
-    { name: 'Python', icon: Monitor, ready: env.python, detail: '在项目设置中管理 Python 依赖，在智能体设置中允许脚本运行。' },
+    ...(env.engines.length ? [
+      { name: 'BibTeX', icon: Reading, ready: env.bibtex, detail: '处理文献引用与参考文献列表' },
+      { name: 'SyncTeX', icon: Aim, ready: env.synctex, detail: '在源码和 PDF 之间双向定位' },
+    ] : []),
   ];
 });
 
@@ -29,10 +30,7 @@ onMounted(tex.load);
 <template>
   <section class="desktop-runtime" aria-labelledby="runtime-heading" :aria-busy="tex.loading">
     <header>
-      <div>
-        <h2 id="runtime-heading">本地运行环境</h2>
-        <p>在编辑器顶栏或项目设置中切换编译器和 TeX Live 版本。安装新版本后，原有项目的选择保持不变。</p>
-      </div>
+      <h2 id="runtime-heading">本地运行环境</h2>
       <el-button :icon="Refresh" :loading="tex.loading" :disabled="!!tex.removing" @click="tex.load">重新检测</el-button>
     </header>
     <p v-if="tex.error" role="alert">{{ tex.error }}</p>
@@ -42,7 +40,12 @@ onMounted(tex.load);
       <p v-if="tex.desktop?.installRoot" class="check-note">下载版本安装目录 <code>{{ tex.desktop.installRoot }}</code></p>
       <DesktopTexVersions manage />
     </section>
-    <DesktopPackages v-if="tex.desktop" :versions="tex.versions" />
+    <section v-if="tex.desktop" aria-label="可选工具">
+      <h3>可选工具</h3>
+      <DesktopToolInstall v-for="item in tex.tools" :key="item.tool" :item="item" />
+    </section>
+    <DesktopPackages v-if="tex.desktop" :versions="tex.versions" :preferred-version="tex.runtimeFor(route.query.texVersion)?.version"
+      :python-ready="tex.tools.python.available" />
     <h3 v-if="tex.desktop">本地组件</h3>
     <p v-if="tex.desktop" class="check-note">这里只检查组件文件。编译结果请查看项目日志。</p>
     <div v-for="item in services" :key="item.name" class="runtime-row">

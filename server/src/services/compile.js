@@ -391,7 +391,7 @@ async function runTex(engine, mainFile, cwd, signal, runtime, outputDirectory, i
       spawnError: result.timedOut ? '编译超时，已强制终止'
         : desktop && [0xc0000374, 0xc0000005].includes(result.exitCode >>> 0)
           ? engine + ' 在 Windows 中异常退出（0x' + (result.exitCode >>> 0).toString(16).toUpperCase()
-            + '）。请在「编译器」中切换' + (runtime.managed ? '到内置版' : '引擎或 TeX Live 版本') + '后重新编译。'
+            + '）。请在「编译器」中切换' + (runtime.managed ? '到 TeX Live 2025' : '引擎或 TeX Live 版本') + '后重新编译。'
         : result.exitCode !== 0 ? result.stderr.trim().slice(0, 500) || '编译进程异常退出（' + result.exitCode + '）' : null,
     };
   } catch (error) {

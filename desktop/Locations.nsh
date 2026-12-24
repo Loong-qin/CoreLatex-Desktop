@@ -93,7 +93,7 @@ Function ShowLocations
   ${NSD_CreateBrowseButton} -51u 15u 51u 16u "浏览(&B)…"
   Pop $ProgramBrowse
   ${NSD_OnClick} $ProgramBrowse SelectLocation
-  ${NSD_CreateLabel} 0 34u 100% 17u "存放 CoreLatex、TeX 编译器和 Python 环境，约需 1.3 GB。"
+  ${NSD_CreateLabel} 0 34u 100% 17u "存放 CoreLatex 程序文件。"
   Pop $0
   ${NSD_CreateLabel} 0 55u 80u 12u "数据存储位置"
   Pop $0
@@ -112,7 +112,7 @@ Function ShowLocations
     Push $SameFolder
     Call ToggleSameFolder
   ${EndIf}
-  ${NSD_CreateLabel} 0 88u 100% 22u "保存项目、版本、模型设置、个人偏好和缓存。卸载时会保留此目录。"
+  ${NSD_CreateLabel} 0 88u 100% 22u "保存项目、下载的运行环境、设置和缓存。卸载时会保留此目录。"
   Pop $0
   ${NSD_CreateLabel} 0 116u 100% 29u "请选择空文件夹或已有的 CoreLatex 目录。修改数据位置不会自动迁移旧项目。"
   Pop $0

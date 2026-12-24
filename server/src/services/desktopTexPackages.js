@@ -5,20 +5,24 @@ import { fileURLToPath } from 'node:url';
 import { DATA_DIR, DESKTOP } from '../config.js';
 import { HttpError } from '../util.js';
 import { RUNTIME_DIR } from './runtimeEnvironment.js';
+import { desktopPaths, desktopExecutable } from './desktopToolchain.js';
+import { systemYear } from './desktopTexCatalog.js';
 
 const helper = fileURLToPath(new URL('./desktopTexArchive.py', import.meta.url));
 const validName = name => typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9+_.-]{0,99}$/.test(name);
 const MANIFEST = '.corelatex-packages.json';
 const MIB = 1024 * 1024;
 const indexes = new Map();
+const archiveMirrors = year => [
+  'https://mirror.nju.edu.cn/tex-historic/systems/texlive/' + year + '/tlnet-final',
+  'https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/' + year + '/tlnet-final',
+];
 const mirrors = {
+  '2024': archiveMirrors('2024'),
+  system: archiveMirrors(systemYear),
   '2026': [
     'https://mirrors.tuna.tsinghua.edu.cn/CTAN/systems/texlive/tlnet',
     'https://mirrors.ustc.edu.cn/CTAN/systems/texlive/tlnet',
-  ],
-  system: [
-    'https://mirror.nju.edu.cn/tex-historic/systems/texlive/2025/tlnet-final',
-    'https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final',
   ],
 };
 
@@ -27,8 +31,10 @@ function context(version) {
   if (typeof version !== 'string' || !Object.hasOwn(mirrors, version)) throw new HttpError(400, '不支持该 TeX 版本');
   const runtime = process.env.CORELATEX_RUNTIME_DIR;
   if (!runtime || !path.isAbsolute(runtime)) throw new HttpError(503, '缺少桌面运行环境');
-  const year = version === 'system' ? '2025' : version;
-  const base = version === 'system' ? path.join(runtime, 'tex') : path.join(RUNTIME_DIR, 'texlive', version);
+  const year = version === 'system' ? systemYear : version;
+  const bin = desktopPaths().tex;
+  if (version === 'system' && !bin) throw new HttpError(409, '请先安装 TeX Live ' + year);
+  const base = version === 'system' ? path.resolve(bin, '../..') : path.join(RUNTIME_DIR, 'texlive', version);
   const db = path.join(base, 'tlpkg', 'texlive.tlpdb');
   if (!fs.existsSync(db)) throw new HttpError(409, '请先安装 TeX Live ' + year);
   const root = directory(directory(DATA_DIR, 'runtime'), 'texmf');
@@ -36,7 +42,7 @@ function context(version) {
   const previous = directory(root, '.' + version + '.previous', false);
   // A crash between the two renames must not erase the last good tree.
   if (!fs.existsSync(tree) && fs.existsSync(previous)) fs.renameSync(previous, tree);
-  return { version, year, root, tree, previous, base, db, python: path.join(runtime, 'python', 'python.exe') };
+  return { version, year, root, tree, previous, base, db };
 }
 
 function localPackages(ctx) {
@@ -85,10 +91,11 @@ async function download(url, cwd, filename, limit, signal) {
 }
 
 function python(ctx, cwd, signal, ...args) {
-  return execute(ctx.python, ['-I', '-B', '-S', '-X', 'utf8', helper, ...args], cwd, signal);
+  return execute(desktopExecutable('python'), ['-I', '-B', '-S', '-X', 'utf8', helper, ...args], cwd, signal);
 }
 
 async function readIndex(ctx, signal) {
+  desktopExecutable('python');
   // Cache only the compressed upstream bytes and their checksum, outside the
   // TDS tree. Re-validate both checksum and release before using any disk cache.
   const cache = directory(directory(RUNTIME_DIR, 'texmf-index'), ctx.year);

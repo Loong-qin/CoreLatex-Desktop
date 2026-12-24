@@ -12,19 +12,19 @@ SetDatablockOptimize off
 Var verifyOnly
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
-VIProductVersion "1.3.3.0"
+VIProductVersion "1.3.4.0"
 VIAddVersionKey "ProductName" "CoreLatex"
 VIAddVersionKey "FileDescription" "CoreLatex Windows 安装程序"
-VIAddVersionKey "FileVersion" "1.3.3"
+VIAddVersionKey "FileVersion" "1.3.4"
 VIAddVersionKey "LegalCopyright" "CoreLatex"
 !define MUI_ICON ".cache\CoreLatex.ico"
 !define MUI_UNICON ".cache\CoreLatex.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 CoreLatex"
-!define MUI_WELCOMEPAGE_TEXT "在本机编辑论文、编译 LaTeX 和预览 PDF。$\r$\n$\r$\n应用自带独立的 TeX、Python 和 Windows 隔离运行组件，不修改系统 PATH。已有项目和偏好设置将保留。$\r$\n$\r$\n安装包包含 Microsoft Edge WebView2 离线安装程序，仅在缺少运行时时安装。"
+!define MUI_WELCOMEPAGE_TEXT "在本机编辑论文、编译 LaTeX 和预览 PDF。$\r$\n$\r$\nTeX Live、Python 和 Poppler 可在应用内按需下载。升级会保留已有环境、项目和偏好设置。$\r$\n$\r$\n如果系统缺少 Microsoft Edge WebView2，安装程序会联网安装该组件。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\CoreLatex.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "打开 CoreLatex"
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除 CoreLatex 及其内置工具。项目、模型配置和本地偏好将保留在安装时选择的数据目录。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除 CoreLatex 及程序目录中的组件。项目、模型配置和本地偏好将保留在安装时选择的数据目录。"
 !insertmacro MUI_PAGE_WELCOME
 Page custom ShowLocations LeaveLocations
 !insertmacro MUI_PAGE_INSTFILES
@@ -90,24 +90,20 @@ Section "CoreLatex"
   SetOutPath "$INSTDIR"
   IfErrors unpackFailed
   InitPluginsDir
-  DetailPrint "正在解压本地编译和写作环境…"
+  DetailPrint "正在解压 CoreLatex…"
   File /oname=$PLUGINSDIR\CoreLatex.zip "out\CoreLatex-Windows-x64.zip"
-  Push "stage"
-  Call RunLocationCheck
   ClearErrors
   nsExec::Exec '"$SYSDIR\tar.exe" -xf "$PLUGINSDIR\CoreLatex.zip" -C "$INSTDIR"'
   Pop $0
   IfErrors unpackFailed
   StrCmp $0 0 unpacked
   unpackFailed:
-    Push "restore"
-    Call RunLocationCheck
     MessageBox MB_ICONSTOP|MB_OK "解压失败。请检查磁盘空间和 Windows tar.exe，或使用免安装 ZIP。" /SD IDOK
     SetErrorLevel 2
     Abort
   unpacked:
   IfFileExists "$INSTDIR\runtime\CoreLatex.Isolate.exe" 0 unpackFailed
-  IfFileExists "$INSTDIR\runtime\tex\bin\windows\pdflatex.exe" 0 unpackFailed
+  IfFileExists "$INSTDIR\runtime\node\node.exe" 0 unpackFailed
   DetailPrint "正在准备 Windows 隔离运行环境…"
   ClearErrors
   nsExec::Exec '"$INSTDIR\runtime\CoreLatex.Isolate.exe" --prepare'
@@ -115,8 +111,6 @@ Section "CoreLatex"
   IfErrors isolationFailed
   StrCmp $0 0 isolationReady
   isolationFailed:
-    Push "restore"
-    Call RunLocationCheck
     MessageBox MB_ICONSTOP|MB_OK "无法设置隔离运行环境。请使用支持 Windows 访问控制的本地 NTFS 目录并检查写入权限。" /SD IDOK
     SetErrorLevel 4
     Abort
@@ -132,11 +126,10 @@ Section "CoreLatex"
     SetErrorLevel 6
     Abort
   profileReady:
-  Push "finish"
-  Call RunLocationCheck
   StrCmp $verifyOnly "1" 0 normal
-    IfFileExists "$INSTDIR\runtime\tex\bin\windows\xelatex.exe" 0 unpackFailed
-    IfFileExists "$INSTDIR\runtime\python\python.exe" 0 unpackFailed
+    IfFileExists "$INSTDIR\runtime\tex\*.*" unpackFailed
+    IfFileExists "$INSTDIR\runtime\python\*.*" unpackFailed
+    IfFileExists "$INSTDIR\runtime\poppler\*.*" unpackFailed
     IfFileExists "$INSTDIR\server\node_modules\better-sqlite3\build\Release\better_sqlite3.node" 0 unpackFailed
     IfFileExists "$INSTDIR\web\dist\index.html" 0 unpackFailed
     ClearErrors
@@ -149,8 +142,8 @@ Section "CoreLatex"
   ExecWait '"$INSTDIR\CoreLatex.exe" --check-webview' $0
   StrCmp $0 0 browserReady
     InitPluginsDir
-    File /oname=$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstallerX64.exe ".cache\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
-    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstallerX64.exe" /silent /install'
+    File /oname=$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe ".cache\MicrosoftEdgeWebview2Setup.exe"
+    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install'
     ExecWait '"$INSTDIR\CoreLatex.exe" --check-webview' $0
     StrCmp $0 0 browserReady
     MessageBox MB_ICONSTOP|MB_OK "无法安装 WebView2。请安装 Microsoft Edge WebView2 Evergreen x64 离线运行时，再重试。" /SD IDOK
@@ -160,7 +153,7 @@ Section "CoreLatex"
   CreateShortcut "$SMPROGRAMS\CoreLatex.lnk" "$INSTDIR\CoreLatex.exe"
   CreateShortcut "$DESKTOP\CoreLatex.lnk" "$INSTDIR\CoreLatex.exe"
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "CoreLatex"
-  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.3.3"
+  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.3.4"
   WriteRegStr HKCU "${PROFILEKEY}" "DataLocation" "$ProfileDir"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\CoreLatex.exe"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"

@@ -12,35 +12,9 @@ function Copy-Tree([string]$from, [string]$to) {
 Push-Location $PSScriptRoot
 try {
     if (!$ReuseRuntime) { & ./prepare.ps1 }
-    if (!(Select-String -LiteralPath '.build/runtime/tex/release-texlive.txt' -Pattern 'version 2025' -Quiet)) {
-        throw 'Expected the TeX Live 2025 base. Run prepare.ps1 first.'
-    }
-    $dist = '.build/runtime/tex/texmf-dist'
-    $pdfMap = '.build/runtime/tex/texmf-var/fonts/map/pdftex/updmap/pdftex.map'
-    if (!(Test-Path -LiteralPath "$dist/fonts/type1/public/cm-super/sfrm1000.pfb") -or
-        !(Test-Path -LiteralPath "$dist/doc/fonts/cm-super/COPYING") -or
-        !(Test-Path -LiteralPath "$dist/source/latex/ncctools/manyfoot.dtx") -or
-        !(Test-Path -LiteralPath "$dist/tex/latex/ncctools/manyfoot.sty") -or
-        !(Select-String -LiteralPath $pdfMap -Pattern '^tcrm1000\s+.*sfrm1000\.pfb' -Quiet)) {
-        throw 'Incomplete TeX runtime. Rebuild without -ReuseRuntime to include CM-Super and manyfoot.'
-    }
-    # The extra 2026 macros are data only. No second engine ships in the payload.
-    $extras = '.build/runtime/tex-addons/2026'
-    New-Item -ItemType Directory -Force $extras | Out-Null
-    $addons = Get-Content tex-addons-2026.json -Raw | ConvertFrom-Json
-    foreach ($item in $addons.PSObject.Properties) {
-        $file = $item.Name + '.tar.xz'
-        $target = Join-Path '.cache/packages' $file
-        if (!(Test-Path -LiteralPath $target)) {
-            curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 300 -o "$target.part" "https://mirrors.tuna.tsinghua.edu.cn/CTAN/systems/texlive/tlnet/archive/$file"
-            Assert-Exit "Download $file"
-            if ((Get-FileHash -LiteralPath "$target.part").Hash -ne $item.Value) { throw "Unexpected package hash for $file" }
-            Move-Item -LiteralPath "$target.part" -Destination $target
-        }
-        if ((Get-FileHash -LiteralPath $target).Hash -ne $item.Value) { throw "Invalid package $file" }
-        tar.exe -xf $target -C $extras
-        Assert-Exit "Unpack $file"
-    }
+    # Whitelist the application runtime. Development caches can contain all
+    # optional environments, but new installations must start without them.
+    if (!(Test-Path '.build/runtime/node/node.exe')) { throw 'Prepare the application runtime first.' }
     New-Item -ItemType Directory -Force out | Out-Null
     $node = (Resolve-Path '.build/runtime/node/node.exe').Path
     if (!(Test-Path ../web/node_modules/vite/bin/vite.js) -or !(Test-Path ../server/node_modules/better-sqlite3)) {
@@ -101,23 +75,32 @@ try {
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /define:DIRECTORY_HELPER /out:.cache/Locations.exe Locations.cs
     Assert-Exit 'Installer location checker'
     if (!$NoPackage) {
-        $offline = Get-Item -LiteralPath .cache/MicrosoftEdgeWebView2RuntimeInstallerX64.exe
-        $signature = Get-AuthenticodeSignature -LiteralPath $offline.FullName
-        if ($offline.Length -lt 50MB -or $signature.Status -ne 'Valid' -or
+        $bootstrap = Get-Item -LiteralPath .cache/MicrosoftEdgeWebview2Setup.exe
+        $signature = Get-AuthenticodeSignature -LiteralPath $bootstrap.FullName
+        if ($bootstrap.Length -gt 5MB -or $signature.Status -ne 'Valid' -or
             $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
-            throw 'Invalid Microsoft WebView2 offline installer or signature'
+            throw 'Invalid Microsoft WebView2 bootstrapper or signature'
         }
         $archive = Join-Path (Resolve-Path out).Path 'CoreLatex-Windows-x64.zip'
         $tempArchive = Join-Path (Resolve-Path .cache).Path ('payload-' + [Guid]::NewGuid().ToString('N') + '.zip')
         Push-Location .build
         try {
-            & ../.cache/7za.exe a -tzip -mcu=on -mx=3 -mmt=6 -bsp0 $tempArchive '-x!runtime\tex\texmf-var\luatex-cache' '-x!runtime\tex\texmf-var\fonts\cache' '-xr!__pycache__' CoreLatex.exe Microsoft.Web.WebView2.Core.dll Microsoft.Web.WebView2.WinForms.dll WebView2Loader.dll WebView2-LICENSE.txt ThirdPartyNotices.txt Windows-使用说明.txt runtime server web
+            & ../.cache/7za.exe a -tzip -mcu=on -mx=3 -mmt=6 -bsp0 $tempArchive '-xr!__pycache__' CoreLatex.exe Microsoft.Web.WebView2.Core.dll Microsoft.Web.WebView2.WinForms.dll WebView2Loader.dll WebView2-LICENSE.txt ThirdPartyNotices.txt Windows-使用说明.txt runtime/node runtime/CoreLatex.Isolate.exe server web
             Assert-Exit 'Portable ZIP'
         } finally { Pop-Location }
         Move-Item -LiteralPath $tempArchive -Destination $archive -Force
         & .cache/nsis/Bin/makensis.exe /V2 /INPUTCHARSET UTF8 setup.nsi
         Assert-Exit 'NSIS installer'
-        Get-FileHash out/CoreLatex-Windows-x64.zip, out/CoreLatex-Setup-x64.exe | ForEach-Object {
+        $files = @('out/CoreLatex-Windows-x64.zip','out/CoreLatex-Setup-x64.exe')
+        $assets = Get-Content ../server/src/services/desktopAssets.json -Raw | ConvertFrom-Json
+        foreach ($entry in $assets.PSObject.Properties.Value) {
+            $file = Join-Path 'out' $entry.name
+            if (Test-Path -LiteralPath $file) {
+                if ((Get-FileHash $file).Hash -ne $entry.sha256) { throw "Unexpected optional asset: $file" }
+                $files += $file
+            }
+        }
+        Get-FileHash -LiteralPath $files | ForEach-Object {
             $_.Hash + '  ' + (Split-Path $_.Path -Leaf)
         } | Set-Content -Encoding ascii out/SHA256SUMS.txt
     }

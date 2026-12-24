@@ -1,0 +1,20 @@
+{
+  "tex": {
+    "tag": "v1.3.4",
+    "name": "CoreLatex-TeX-Support.zip",
+    "bytes": 153527072,
+    "sha256": "c47bd0758e30a1d05d191482c4453e9427d9c30fd200dca09e8484a712bc2a9a"
+  },
+  "python": {
+    "tag": "v1.3.4",
+    "name": "CoreLatex-Python-x64.zip",
+    "bytes": 93419915,
+    "sha256": "58ce82a2354122b410a0c50580476acc9c7f11ae36b0948cab9d6d72be4d17f1"
+  },
+  "poppler": {
+    "tag": "v1.3.4",
+    "name": "CoreLatex-Poppler-x64.zip",
+    "bytes": 15625681,
+    "sha256": "51de12aec1cdd8b9c97a7e06b6b8f2f7e1e8ee339030be54e2b0db4fedf9fc72"
+  }
+}

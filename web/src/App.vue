@@ -11,13 +11,16 @@
     </div>
   </div>
   <ContextMenu />
+  <DesktopUpdateNotice v-if="DESKTOP" />
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onUnmounted, provide, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, onUnmounted, provide, shallowRef, watch } from 'vue';
 import { getActivePinia } from 'pinia';
 import { useRoute, useRouter } from 'vue-router';
 import ContextMenu from './components/ContextMenu.vue';
+import DesktopUpdateNotice from './components/DesktopUpdateNotice.vue';
+import { useDesktopUpdatesStore } from './stores/desktopUpdates.js';
 import ProjectWorkspaceTabs from './components/editor/ProjectWorkspaceTabs.vue';
 import { createProjectWorkspaces } from './lib/projectWorkspaces.js';
 import { WORKSPACE_CONTEXT } from './lib/projectContext.js';
@@ -33,6 +36,8 @@ import { groupPendingChangesetFiles } from './lib/changesetUtils.js';
 
 const RUN_STATUS_POLL_MS = 15_000;
 const route = useRoute(), router = useRouter(), auth = useAuthStore();
+const updates = DESKTOP ? useDesktopUpdatesStore() : null;
+onMounted(() => updates?.start());
 const sessionAvailable = () => DESKTOP || !!auth.token;
 const workspaces = createProjectWorkspaces(getActivePinia());
 const activeSession = shallowRef(null);
@@ -246,6 +251,7 @@ async function closeProject(project) {
   workspaces.remove(id);
 }
 onBeforeUnmount(() => {
+  updates?.stop();
   if (DESKTOP) delete window.corelatexFlush;
   saveWorkspaceViews();
   appDisposed = true;

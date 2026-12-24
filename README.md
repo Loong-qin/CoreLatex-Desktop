@@ -1,6 +1,6 @@
 # CoreLatex Desktop｜在电脑上写论文、绘图、审阅 AI 改稿
 
-CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项目保存在本机，内置 TeX Live 和 Python 绘图环境。无需登录就可以写作、编译和预览 PDF。接入自己的模型后，可以让 CoreAgent 按要求修改论文，再对照源码和成稿逐处审阅。
+CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项目保存在本机，TeX Live、Python 和 Poppler 均可在应用内按需下载。无需登录就可以写作、编译和预览 PDF。接入自己的模型后，可以让 CoreAgent 按要求修改论文，再对照源码和成稿逐处审阅。
 
 需要和导师、同学在线共享项目、同时编辑和批注，请见 [CoreLatex Web 网页多人协作版](https://github.com/Loong-qin/CoreLatex-Web)。
 
@@ -30,7 +30,7 @@ CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项�
 <details>
 <summary>复现截图中的改稿任务</summary>
 
-新建项目「高斯脉冲的时域特征」，把下面的原稿复制到 `main.tex`，选择内置 TeX Live 2025 与 XeLaTeX，先点「编译」。然后按[配置智能体](#配置智能体)连接支持工具调用和图像输入的模型，向 CoreAgent 发送截图上方的指令。
+新建项目「高斯脉冲的时域特征」，把下面的原稿复制到 `main.tex`，下载并选择 TeX Live 2025 与 XeLaTeX，先点「编译」。然后按[配置智能体](#配置智能体)连接支持工具调用和图像输入的模型，向 CoreAgent 发送截图上方的指令。
 
 ```tex
 \documentclass[12pt,fontset=yinshui]{ctexart}
@@ -83,7 +83,7 @@ CoreAgent 可以检查编译后的 PDF 页面，调整图表宽度、浮动位�
 
 ### AI 绘制科研图像与图表
 
-CoreAgent 可以编写 TikZ 插图，也可以用内置 Python、NumPy、Pandas 和 Matplotlib 处理数据、绘制曲线并导出矢量图。保留绘图脚本，更新实验数据后就能按相同的尺寸和配色重新出图。
+CoreAgent 可以编写 TikZ 插图，也可以用 Python、NumPy、Pandas 和 Matplotlib 处理数据、绘制曲线并导出矢量图。保留绘图脚本，更新实验数据后就能按相同的尺寸和配色重新出图。
 
 > 用 Python 比较宽度参数为 0.6 和 1.2 毫秒的两条高斯脉冲。归一化峰值，用不同线型区分曲线，标出半高宽。导出 PDF，插入论文并补上图注，保留绘图脚本。
 
@@ -148,16 +148,22 @@ CoreAgent 可以编写 TikZ 插图，也可以用内置 Python、NumPy、Pandas 
 
 | 方式 | 操作 |
 | --- | --- |
-| [安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe) | 推荐首次使用。运行安装程序后选择程序与数据目录，可分盘存放。缺少 WebView2 时，安装程序可以离线补装。 |
+| [安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe) | 推荐首次使用。运行安装程序后选择程序与数据目录，可分盘存放。缺少 WebView2 时，安装程序会联网补装。 |
 | [免安装版 ZIP](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Windows-x64.zip) | 适合已有 WebView2 的电脑。完整解压到较短的本地路径，再运行 `CoreLatex.exe`。保留随附的 DLL、`runtime`、`server` 和 `web` 目录。 |
 
 当前程序和安装包尚未做代码签名，Windows 可能提示发布者未知。可在下载目录打开 PowerShell，运行 `Get-FileHash .\CoreLatex-Setup-x64.exe`，将结果与同一版本的 [SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/SHA256SUMS.txt) 对照。下载 ZIP 时将命令中的文件名换成 `CoreLatex-Windows-x64.zip`。
 
+### 软件更新
+
+打开「设置 → 版本与管理」可查看当前版本、上次检查时间、发行说明和可安装更新。应用启动、进入此页、恢复联网时会检查 GitHub 最新正式版，运行期间每 6 小时再检查一次。发现更新时设置入口显示红点，关闭弹出的提醒仍会保留红点。检查只访问公开发布信息，无需上传文稿。
+
+点击「下载更新」后可以查看进度、取消或重试。应用核对安装包大小和 SHA-256。点击「退出并安装」并确认后，程序会检查保存状态，等待用户完成正在进行的任务，再启动安装向导。升级时沿用原有目录。免安装用户若希望继续使用 ZIP，可到 GitHub 发布页下载并解压到新目录。
+
 ### 管理编译器与绘图环境
 
-- **选择引擎。** 顶栏「编译器」提供 pdfLaTeX、XeLaTeX 和 LuaLaTeX。内置 TeX Live 2025 精简版，也可以下载 2026 版，下载完成后点「切换」。版本和编译引擎按项目保存。
-- **补充宏包。** 打开「编译器 → 管理运行环境」，选择版本，按包名或缺失的 `.sty` 文件名搜索。使用同一 TeX Live 版本的项目共享附加宏包。
-- **安装 Python 依赖。** 在「编译器 → Python 依赖」中输入包名或版本，例如 `openpyxl==3.1.5`。额外依赖仅供当前项目使用，需有兼容 Windows x64 和 Python 3.13 的 wheel。
+- **选择引擎。** 顶栏「编译器」提供 pdfLaTeX、XeLaTeX 和 LuaLaTeX。首次编译前按需下载 TeX Live 2024、TeX Live 2025 或 TeX Live 2026。新项目默认选择 TeX Live 2025。版本和编译引擎按项目保存。
+- **补充宏包。** 在「设置 → 运行环境」下载 Python 后，打开「编译器 → 管理运行环境」，选择版本，按包名或缺失的 `.sty` 文件名搜索。使用同一 TeX Live 版本的项目共享附加宏包。
+- **安装 Python 依赖。** 在「设置 → 运行环境」中下载 Python，需查看 PDF 插图时可下载 Poppler。在「编译器 → Python 依赖」中输入包名或版本，例如 `openpyxl==3.1.5`。额外依赖仅供当前项目使用，需有兼容 Windows x64 和 Python 3.13 的 wheel。
 
 ## 技术说明
 
@@ -190,16 +196,18 @@ npm run desktop:build
 
 首次构建需要联网下载运行组件。脚本会核对依赖清单中的摘要。安装包、免安装 ZIP 和校验文件输出到 `desktop/out/`。
 
-构建完成后，在 Windows 上运行 `node --test server/test/desktop-pdftex.test.js`，可验证内置字体、BibTeX、隔离预览及编译失败时的错误提示和 PDF 保留行为。
+常规构建只打包应用本身。要发布新版可选组件，请先从仓库根目录运行 `pwsh -File desktop/prepare.ps1 -Environments`，再运行 `pwsh -File desktop/pack-tools.ps1 -Tag v1.3.4`（将标签改为目标发行版）。检查生成的 `desktopAssets.json`，重新构建应用，将三个独立资源包与安装程序一起发布。沿用相同资源包时保留原下载标签与摘要。
+
+在 Windows 上运行 `node --test server/test/*.test.js` 和 `pwsh -File desktop/tests/test-host-update.ps1`。真实编译测试需要准备对应的可选环境及缓存，详见测试文件。
 
 ## 常见问题
 
 | 现象 | 建议先检查 |
 | --- | --- |
-| 免安装版无法启动 | 确认已完整解压，并安装 WebView2 x64。缺少运行时可改用带离线组件的安装版。 |
+| 免安装版无法启动 | 确认已完整解压，并安装 WebView2 x64。缺少运行时可改用联网补装 WebView2 的安装版。 |
 | 中文稿编译失败 | 确认主文件、文档类和字体设置。中文示例可用 `ctexart`、饮水字体和 XeLaTeX。 |
-| pdfLaTeX 提示 `Font tcrm1000 ... not found`，同时出现大量未定义引用 | 升级到 1.3.3 或更高版本，选择内置 TeX Live 2025 重新编译。内置版已包含 CM-Super 字体和 `manyfoot.sty`。首轮编译通过后，程序会按文稿需要运行 BibTeX。 |
-| 切换到 TeX Live 2026 后 pdfLaTeX 异常退出 | 部分文稿在 Windows 上会遇到此问题。切回内置 2025 版再编译。 |
+| pdfLaTeX 提示 `Font tcrm1000 ... not found`，同时出现大量未定义引用 | 升级到 1.3.3 或更高版本，选择 TeX Live 2025 重新编译。下载的环境已包含 CM-Super 字体和 `manyfoot.sty`。首轮编译通过后，程序会按文稿需要运行 BibTeX。 |
+| 切换到 TeX Live 2026 后 pdfLaTeX 异常退出 | 部分文稿在 Windows 上会遇到此问题。切回 TeX Live 2025再编译。 |
 | 模型测试成功，却看不到 PDF 页面 | 确认模型支持工具调用和图像输入，并打开「支持图像输入」。检查工作记录中是否读取了页面图像。 |
 | 已安装 Python 依赖，AI 仍不能绘图 | 检查当前项目的脚本权限及「修改需确认后应用」设置。脚本无法联网，所需数据应预先放入工作区。 |
 | 想找回改稿前的原句 | 待审修改可点「撤销此修改」。已保留的修改可在「版本」中与早期快照比较，恢复前先保存当前稿。 |

@@ -1,5 +1,6 @@
 <script setup>
 import UiIcon from '../UiIcon.vue';
+import DesktopUpdateDot from '../DesktopUpdateDot.vue';
 import { ref, reactive, computed, unref, watch, nextTick, onMounted, onActivated, onDeactivated, onBeforeUnmount, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useEditorStore } from '../../stores/editor.js';
@@ -723,7 +724,7 @@ async function send() {
         <svg class="guide-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l1.7 4.9L18.6 10.6l-4.9 1.7L12 17.2l-1.7-4.9L5.4 10.6l4.9-1.7z" /><path d="M18.6 15.6l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" /></svg>
         <div class="guide-title">开始协作</div>
         <p class="muted">请先在「设置」的「模型设置」中配置模型。</p>
-        <el-button type="primary" @click="router.push('/settings')">前往设置</el-button>
+        <el-button type="primary" @click="router.push('/settings')">前往设置<DesktopUpdateDot v-if="DESKTOP" /></el-button>
       </div>
     </div>
 

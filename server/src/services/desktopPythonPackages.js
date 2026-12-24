@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { DATA_DIR, DESKTOP } from '../config.js';
 import { HttpError } from '../util.js';
 import { RUNTIME_DIR } from './runtimeEnvironment.js';
+import { desktopExecutable } from './desktopToolchain.js';
 import { directory, execute, changeTree } from './desktopPackageTools.js';
 
 const helper = fileURLToPath(new URL('./desktopPythonWheels.py', import.meta.url));
@@ -42,7 +43,7 @@ function context(projectId) {
   directory(root, 'site-packages', false);
   const previous = directory(root, '.site-packages.previous', false);
   if (!fs.existsSync(tree) && fs.existsSync(previous)) fs.renameSync(previous, tree);
-  return { root, tree, previous, python: path.join(runtime, 'python', 'python.exe') };
+  return { root, tree, previous, python: desktopExecutable('python') };
 }
 
 // This trusted helper sees the bundled standard library and packaging only.

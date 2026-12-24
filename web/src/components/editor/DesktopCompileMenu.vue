@@ -32,7 +32,7 @@ async function save(changes) {
   <section class="compile-menu" aria-label="编译设置">
     <header>
       <el-icon aria-hidden="true"><Setting /></el-icon>编译设置
-      <RouterLink :to="runtimeSettings" @click="emit('close')">管理运行环境 <UiIcon name="right" /></RouterLink>
+      <RouterLink :to="runtimeSettings(version)" @click="emit('close')">管理运行环境 <UiIcon name="right" /></RouterLink>
     </header>
     <h4>编译器</h4>
     <div class="engines" role="group" aria-label="编译引擎">
@@ -44,7 +44,7 @@ async function save(changes) {
     <h4>TeX Live 版本</h4>
     <DesktopTexVersions :current-version="runtime?.version || version" :current-engine="engine" :locked="locked" @select="save" />
     <p v-if="problem" role="alert">{{ problem }} <button class="ghost" :disabled="tex.loading" @click="tex.load">重新检测</button></p>
-    <p v-else role="status">{{ tex.loading ? '正在检测运行环境…' : store.compileSettingsSaving ? '正在保存编译设置…' : '选择自动保存在本项目中，下次编译生效。' }}</p>
+    <p v-else-if="tex.loading || store.compileSettingsSaving" role="status">{{ tex.loading ? '正在检测运行环境…' : '正在保存编译设置…' }}</p>
     <button type="button" class="ghost desktop-python-manage" aria-haspopup="dialog" @click="openPythonPackages">
       <UiIcon name="code" />Python 依赖<span>项目脚本环境 <UiIcon name="right" /></span>
     </button>

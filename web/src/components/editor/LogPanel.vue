@@ -18,7 +18,7 @@
       >
         <span class="job-status" :class="j.status"><UiIcon :name="statusIcon(j.status)" /></span>
         <span class="job-engine mono">{{ j.engine || 'latexmk' }}</span>
-        <span v-if="DESKTOP && j.texVersion" class="muted">{{ j.texVersion === 'system' ? '本机' : j.texVersion }}</span>
+        <span v-if="DESKTOP && j.texVersion" class="job-version muted">{{ versionLabel({ version: j.texVersion }) }}</span>
         <span class="muted">{{ j.durationMs ? (j.durationMs / 1000).toFixed(1) + 's' : '' }}</span>
         <span class="grow"></span>
         <span v-if="!DESKTOP && j.userName" class="muted">{{ j.userName }}</span>
@@ -40,6 +40,7 @@ import { ref, computed, watch } from 'vue';
 import { DESKTOP } from '../../lib/platform.js';
 import { api, timeAgo } from '../../api.js';
 import { useEditorStore } from '../../stores/editor.js';
+import { versionLabel } from '../../stores/desktopTex.js';
 import { useUiStore } from '../../stores/ui.js';
 
 const store = useEditorStore();
@@ -126,6 +127,8 @@ watch(() => [store.rightTab, store.compile.jobId, store.compile.status], () => {
   cursor: pointer;
 }
 .job-item:hover { background: var(--bg-hover); }
+.job-item:has(.job-version) { flex-wrap: wrap; }
+.job-version { white-space: nowrap; }
 .job-item.on { border-color: var(--accent); }
 .job-status.success { color: var(--accent); }
 .job-status.failed { color: var(--danger); }

@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { createApp, nextTick } from 'vue';
+import { createPinia, disposePinia } from 'pinia';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import ElementPlus from 'element-plus';
+import { DataAnalysis, Memo, TrendCharts } from '@element-plus/icons-vue';
+import { api } from '../src/api.js';
+import { useEditorStore } from '../src/stores/editor.js';
+import { useUiStore } from '../src/stores/ui.js';
+import { useAgentStore } from '../src/stores/agent.js';
+import EditorView from '../src/views/EditorView.vue';
+
+vi.mock('../src/lib/platform.js', () => ({ DESKTOP: true }));
+vi.mock('#editor-files', () => import('../src/lib/desktopFiles.js'));
+vi.mock('../src/components/editor/CodeEditor.vue', () => ({ default: () => null }));
+vi.mock('../src/components/editor/AgentPanel.vue', () => ({ default: () => null }));
+vi.mock('../src/components/editor/PdfPanel.vue', () => ({ default: () => null }));
+vi.mock('../src/components/editor/WorkspacePanel.vue', () => ({ default: () => null }));
+vi.mock('../src/components/editor/FileTree.vue', () => ({ default: () => null }));
+
+let app, pinia;
+afterEach(() => {
+  app?.unmount();
+  disposePinia(pinia);
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+it.each([false, true])('opens a project and checks its runtime before compiling (installed=%s)', async installed => {
+  const engines = installed ? ['pdflatex'] : [];
+  const runtime = { version: 'system', enabled: true, installed, available: installed, downloadable: true, engines };
+  const project = { publicId: 'example', name: 'Project', texVersion: 'system' };
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/project/:id', name: 'editor', component: EditorView },
+    { path: '/settings', name: 'settings', component: () => null },
+  ] });
+  await router.push('/project/example');
+  pinia = createPinia();
+  const editor = useEditorStore(pinia);
+  const agent = useAgentStore(pinia);
+  vi.spyOn(agent, 'loadSettings').mockResolvedValue();
+  vi.spyOn(agent, 'restoreActiveRun').mockResolvedValue();
+  const compile = vi.spyOn(editor, 'compileProject').mockResolvedValue();
+  const toast = vi.spyOn(useUiStore(pinia), 'toast').mockImplementation(() => {});
+  const post = vi.spyOn(api, 'post').mockResolvedValue({});
+  vi.spyOn(api, 'get').mockImplementation(async path => {
+    if (path === '/api/projects/example?summary=1') return { project, myRole: 'owner' };
+    if (path === '/api/tex/runtimes') return { desktop: { engines }, versions: [runtime] };
+    return {};
+  });
+  const root = document.createElement('div');
+  app = createApp(EditorView).use(pinia).use(router).use(ElementPlus);
+  for (const icon of [DataAnalysis, Memo, TrendCharts]) app.component(icon.name, icon);
+  app.mount(root);
+  await vi.waitFor(() => expect(root.querySelector('.desktop-compile-run')).toBeTruthy());
+  expect(editor.project.name).toBe('Project');
+  expect(compile).toHaveBeenCalledTimes(installed ? 1 : 0);
+  root.querySelector('.desktop-compile-run').click();
+  await nextTick();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true }));
+  expect(compile).toHaveBeenCalledTimes(installed ? 3 : 0);
+  if (!installed) {
+    expect(editor.rightTab).toBe('info');
+    expect(root.querySelector('[data-tex-version="system"] .tex-download')).toBeTruthy();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('TeX Live'), 'warn');
+  }
+  expect(post).not.toHaveBeenCalled();
+});

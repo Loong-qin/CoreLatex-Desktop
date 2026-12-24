@@ -2,7 +2,9 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +24,8 @@ internal sealed class Host : Form {
     private string origin, capability;
     private bool closing, finished;
     private TaskCompletionSource<string> flush;
+    private string flushId;
+    private DesktopUpdate pendingUpdate;
     private readonly string portFile = Path.Combine(Profile, "port");
     private readonly StringBuilder startupErrors = new StringBuilder();
 
@@ -41,6 +45,7 @@ internal sealed class Host : Form {
             if (args.Length == 0) MessageBox.Show(e.Message, "CoreLatex", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 2;
         }
+        DesktopUpdate update;
         bool first;
         using (var instance = new Mutex(true, @"Local\CoreLatex.Desktop", out first)) {
             if (!first) {
@@ -52,9 +57,23 @@ internal sealed class Host : Form {
                 }
                 return 0;
             }
-            using (var host = new Host()) Application.Run(host);
-            return Environment.ExitCode;
+            using (var host = new Host()) {
+                Application.Run(host);
+                update = host.pendingUpdate;
+            }
+            instance.ReleaseMutex();
         }
+        // Setup checks for the existence of the mutex. Close its handle and
+        // finish shutting down the local service before starting setup.
+        if (update != null) using (update) {
+            try { update.Start(); }
+            catch (Exception e) {
+                MessageBox.Show("无法启动更新安装程序。请重新打开 CoreLatex 后重试。\n" + e.Message,
+                    "CoreLatex", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+        }
+        return Environment.ExitCode;
     }
 
     private Host() {
@@ -167,7 +186,7 @@ internal sealed class Host : Form {
         }
     }
 
-    private bool Local(string url) { return url.StartsWith(origin + "/", StringComparison.Ordinal); }
+    private bool Local(string url) { return !String.IsNullOrEmpty(url) && url.StartsWith(origin + "/", StringComparison.Ordinal); }
     private void OpenExternal(string url) {
         Uri uri;
         if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || Local(url) ||
@@ -198,10 +217,15 @@ internal sealed class Host : Form {
             if (e.IsUserInitiated) OpenExternal(e.Uri);
         };
         web.WebMessageReceived += (s,e) => {
-            if (flush == null || !Local(e.Source)) return;
+            if (!Local(e.Source) || finished) return;
             var msg = e.WebMessageAsJson;
-            if (msg == "\"saved\"" || msg == "\"busy\"" || msg == "\"unsaved\"")
-                flush.TrySetResult(msg.Trim('"'));
+            if (msg == "\"install-update\"" && !closing && !loading.Visible) {
+                BeginInvoke(new Action(() => RequestClose(true)));
+                return;
+            }
+            if (flush == null) return;
+            foreach (var status in new[] { "saved", "busy", "unsaved" })
+                if (msg == "\"" + flushId + status + "\"") flush.TrySetResult(status);
         };
         web.NavigationCompleted += (s,e) => {
             if (loading.Visible && !e.IsSuccess) { Fail("未能载入本地工作区。" + e.WebErrorStatus); return; }
@@ -211,38 +235,77 @@ internal sealed class Host : Form {
         web.Navigate(origin + "/");
     }
 
-    private async void BeforeClose(object sender, FormClosingEventArgs e) {
+    private void BeforeClose(object sender, FormClosingEventArgs e) {
         if (finished || origin == null || view.CoreWebView2 == null || loading.Visible) return;
         e.Cancel = true;
-        if (closing) return;
-        closing = true;
-        view.Enabled = false;
-        string result = "unsaved";
+        RequestClose(false);
+    }
+
+    private async Task<string> CheckForClose() {
+        // A reply from an earlier timed-out flush cannot authorize a later update.
+        flushId = Guid.NewGuid().ToString("N");
+        flush = new TaskCompletionSource<string>();
         try {
-            flush = new TaskCompletionSource<string>();
-            await view.ExecuteScriptAsync(@"(async () => {
+            var timeout = Task.Delay(15000);
+            var sent = view.ExecuteScriptAsync(@"(async () => {
               let status = 'unsaved';
               try {
-                if (!window.corelatexFlush || await window.corelatexFlush()) {
+                if (await window.corelatexFlush()) {
                   const r = await fetch('/api/desktop/busy', {cache:'no-store'});
-                  if (r.ok) status = (await r.json()).busy ? 'busy' : 'saved';
+                  if (r.ok) {
+                    const { busy } = await r.json();
+                    if (typeof busy === 'boolean') status = busy ? 'busy' : 'saved';
+                  }
                 }
               } catch {}
-              chrome.webview.postMessage(status);
+              chrome.webview.postMessage('" + flushId + @"' + status);
             })()");
-            if (await Task.WhenAny(flush.Task, Task.Delay(15000)) == flush.Task) result = await flush.Task;
-        } catch (Exception) { /* Confirm before discarding if the renderer has stopped. */ }
-        flush = null;
-        if (result != "saved" && MessageBox.Show(this,
-            result == "busy" ? "编译、安装或 AI 任务仍在进行。退出将中断任务，确定退出吗？" : "未能确认文稿和设置已保存。退出可能丢失修改，仍要退出吗？",
-            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) {
-            closing = false;
-            view.Enabled = true;
-            view.Focus();
-            return;
+            if (await Task.WhenAny(sent, timeout) != sent) return "unsaved";
+            await sent;
+            if (await Task.WhenAny(flush.Task, timeout) == flush.Task) return await flush.Task;
+        } catch (Exception) { /* Treat a stopped renderer as unsaved. */ }
+        finally { flush = null; }
+        return "unsaved";
+    }
+
+    private async void RequestClose(bool updating) {
+        if (closing || finished || IsDisposed) return;
+        closing = true;
+        view.Enabled = false;
+        UseWaitCursor = updating;
+        DesktopUpdate candidate = null;
+        try {
+            if (updating) candidate = await Task.Run(() => DesktopUpdate.Prepare(Profile, origin, capability));
+            string result = await CheckForClose();
+            if (result != "saved") {
+                if (updating) {
+                    MessageBox.Show(this, result == "busy"
+                        ? "编译、安装或 AI 任务仍在进行。请等待任务结束后再安装更新。"
+                        : "未能确认文稿和设置已保存。请保存后再安装更新。",
+                        Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (MessageBox.Show(this,
+                    result == "busy" ? "编译、安装或 AI 任务仍在进行。退出将中断任务，确定退出吗？" : "未能确认文稿和设置已保存。退出可能丢失修改，仍要退出吗？",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            }
+            pendingUpdate = candidate;
+            candidate = null;
+            finished = true;
+            BeginInvoke(new Action(Close));
+        } catch (Exception ex) {
+            if (!IsDisposed) MessageBox.Show(this, "无法安装更新，请重新检查更新并下载。\n" + ex.Message,
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        } finally {
+            if (candidate != null) candidate.Dispose();
+            if (!finished && !IsDisposed) {
+                closing = false;
+                UseWaitCursor = false;
+                view.Enabled = true;
+                view.Focus();
+                if (service.HasExited) Fail("本地服务意外退出。请重新打开 CoreLatex。");
+            }
         }
-        finished = true;
-        BeginInvoke(new Action(Close));
     }
 
     private void StopBackend() {
@@ -255,6 +318,13 @@ internal sealed class Host : Form {
         } catch (Exception) { /* Closing the owned job also handles a broken pipe. */ }
         finally {
             if (job != IntPtr.Zero) CloseHandle(job);
+            if (pendingUpdate != null && !service.WaitForExit(5000)) {
+                pendingUpdate.Dispose();
+                pendingUpdate = null;
+                Environment.ExitCode = 1;
+                MessageBox.Show("本地服务未能及时退出，尚未启动更新。请重新打开 CoreLatex 后重试。",
+                    "CoreLatex", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
             if (service != null) service.Dispose();
         }
     }
@@ -276,4 +346,95 @@ internal sealed class Host : Form {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+}
+
+// The renderer supplies only the intent to install. Both the file location
+// and the authenticated service endpoint belong to the native host.
+internal sealed class DesktopUpdate : IDisposable {
+    private readonly FileStream installer;
+    private DesktopUpdate(FileStream file) { installer = file; }
+
+    private static string ExpectedHash(string origin, string capability) {
+        Uri local;
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out local) || origin != "http://127.0.0.1:" + local.Port ||
+            String.IsNullOrEmpty(capability))
+            throw new InvalidDataException("无法确认本地服务地址。");
+        var request = (HttpWebRequest)WebRequest.Create(origin + "/api/desktop/updates/installer");
+        request.Method = "GET";
+        request.Proxy = null;
+        request.AllowAutoRedirect = false;
+        request.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
+        request.Timeout = 60000;
+        request.ReadWriteTimeout = 15000;
+        request.Headers["X-CoreLatex-Window"] = capability;
+        const string invalid = "本地服务未能确认安装包的校验值。";
+        using (var response = (HttpWebResponse)request.GetResponse()) {
+            if (response.StatusCode != HttpStatusCode.OK ||
+                !String.Equals(response.ContentType.Split(';')[0].Trim(), "text/plain", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException(invalid);
+            using (var stream = response.GetResponseStream()) {
+                var hash = new char[64];
+                for (int i = 0; i < hash.Length; ++i) {
+                    int c = stream.ReadByte();
+                    if (c < 0 || !Uri.IsHexDigit((char)c)) throw new InvalidDataException(invalid);
+                    hash[i] = (char)c;
+                }
+                if (stream.ReadByte() != -1) throw new InvalidDataException(invalid);
+                return new string(hash);
+            }
+        }
+    }
+
+    private static void CheckPath(string file) {
+        const string invalid = "更新安装包必须位于本机数据目录中，不能使用链接或目录联接。";
+        if (file.Length < 3 || file[1] != ':' || file[2] != '\\' ||
+            !String.Equals(Path.GetFullPath(file), file, StringComparison.OrdinalIgnoreCase) ||
+            (File.GetAttributes(file) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new IOException(invalid);
+        for (var dir = Directory.GetParent(file); dir != null; dir = dir.Parent)
+            if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException(invalid);
+    }
+
+    internal static DesktopUpdate Prepare(string profile, string origin, string capability) {
+        var expected = ExpectedHash(origin, capability);
+        var file = Path.Combine(profile, "data", "updates", "CoreLatex-Setup-x64.exe");
+        CheckPath(file);
+        // Deny writes and replacement from verification through CreateProcess.
+        var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 131072, FileOptions.SequentialScan);
+        try {
+            CheckFile(input);
+            using (var sha = SHA256.Create()) {
+                var hash = BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
+                if (input.Length == 0 || !String.Equals(hash, expected, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("安装包校验失败。");
+            }
+            return new DesktopUpdate(input);
+        } catch {
+            input.Dispose();
+            throw;
+        }
+    }
+
+    private static void CheckFile(FileStream input) {
+        var actual = new StringBuilder(32768);
+        if (GetFinalPathNameByHandle(input.SafeFileHandle, actual, actual.Capacity, 0) == 0 ||
+            !String.Equals(actual.ToString(), @"\\?\" + input.Name, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("安装包位置已发生变化。");
+    }
+
+    internal ProcessStartInfo StartInfo() {
+        var file = installer.Name;
+        CheckPath(file);
+        CheckFile(installer);
+        return new ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory };
+    }
+
+    internal void Start() {
+        using (var setup = Process.Start(StartInfo()))
+            if (setup == null) throw new IOException("Windows 未能启动安装程序。");
+    }
+    public void Dispose() { installer.Dispose(); }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, StringBuilder path, int capacity, uint flags);
 }

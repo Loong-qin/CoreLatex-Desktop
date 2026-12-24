@@ -15,7 +15,7 @@ import { listRuntimeFonts, installFontFiles, installTexPackages } from '../runti
 import { downloadFontFile } from '../fontDownloads.js';
 import { listTexRuntimes } from '../texRuntimes.js';
 import { installDesktopTex } from '../desktopTexInstall.js';
-import { editions, managedBin } from '../desktopTexCatalog.js';
+import { editions, managedBin, systemYear, texYear } from '../desktopTexCatalog.js';
 import { packageStatus, installPackages } from '../desktopTexManage.js';
 import { installPythonPackages, listPythonPackages } from '../desktopPythonPackages.js';
 import { getRuntimeResourceRevision } from '../runtimeEnvironment.js';
@@ -180,7 +180,7 @@ const COMPILE_SEARCH_VARS = ['TEXINPUTS', 'BIBINPUTS', 'BSTINPUTS', 'TEXMFHOME',
 function compilationEnvironment(version) {
   // The desktop host starts Node with its own PATH. TeX runs in a separate,
   // controlled environment. Sample the same source again at validation time.
-  if (desktop) return { PATH: Object.hasOwn(editions, version) ? managedBin(version) : desktopPaths().tex };
+  if (desktop) return { PATH: version !== 'system' && Object.hasOwn(editions, version) ? managedBin(version) : desktopPaths().tex };
   return Object.fromEntries(['PATH', ...COMPILE_SEARCH_VARS, 'SOURCE_DATE_EPOCH'].map(key => [key, process.env[key] || '']));
 }
 const liveCompileSettings = project => getDb().prepare('SELECT main_file,compile_engine,tex_version FROM projects WHERE id=?').get(project.id);
@@ -357,18 +357,18 @@ export function getToolDefinitions() {
       } } }, ['tasks'])),
     fn('copy_to_project', '把 _workspace/ 中的文件复制到项目指定位置（正式项目文件统一进入变更审查，含图片/PDF等二进制）',
       obj({ workspacePath: str('_workspace/ 内的相对路径（如 figures/a.pdf 或 _workspace/figures/a.pdf）'), targetPath: str('项目内目标相对路径') }, ['workspacePath', 'targetPath'])),
-    fn('run_in_workspace', desktop ? '在工作区临时副本中运行内置 Python，或用 workspaceTex 核验工作区 TeX 编译。两种模式均需明确允许脚本，确认模式禁用，限时 60 秒。'
+    fn('run_in_workspace', desktop ? '在工作区临时副本中运行桌面 Python，或用 workspaceTex 核验工作区 TeX 编译。两种模式均需明确允许脚本，确认模式禁用，限时 60 秒。'
       : '在工作区执行 bash 或核验工作区 TeX 文件的独立编译。两种模式均需允许脚本，确认模式禁用，限时 60 秒。bash 工作目录并非安全沙箱。',
       obj({ command: str(desktop ? 'python script.py [参数] 或 python -c "代码"，与 workspaceTex 二选一。禁用 shell、联网和子进程。成功后只写回新增或修改的普通文件，不同步删除。'
         : '要执行的 shell 命令，与 workspaceTex 二选一（编译工作区 .tex 副本请优先使用 workspaceTex 参数以获得受核验的工作区编译记录）'),
         workspaceTex: str('工作区内的相对 .tex 文件，如 check.tex 或 _workspace/check.tex。使用项目的 TeX 配置在隔离副本中编译，与 command 二选一') })),
-    fn('inspect_runtime_resources', desktop ? '查看本机字体、TeX Live 和内置工具。tex.desktop.isolation 仅表示是否检测到 Windows AppContainer 启动组件，缺失时无法运行脚本或编译。'
+    fn('inspect_runtime_resources', desktop ? '查看本机字体、TeX Live 和已安装工具。tex.desktop.isolation 仅表示是否检测到 Windows AppContainer 启动组件，缺失时无法运行脚本或编译。'
       : '查看服务器可用字体和已配置的 TeX Live 版本，用于检查缺失字体或宏包。返回字体文件位置，可供 Python 绘图明确选择字体。', obj()),
     ...(desktop ? [
-      fn('install_tex_runtime', '按用户要求下载、校验并安装可选 TeX Live，供所有本地项目选择。已内置 2025。安装不改变项目当前选择。',
-        obj({ version: { type: 'string', enum: ['2026'] } }, ['version'])),
+      fn('install_tex_runtime', '按用户要求下载、校验并安装可选 TeX Live，供所有本地项目选择。安装不改变项目当前选择。',
+        obj({ version: { type: 'string', enum: Object.keys(editions).map(texYear) } }, ['version'])),
       fn('search_tex_packages', '查询当前或指定的 TeX Live 宏包。query 可为包名或缺失的文件名，例如 blindtext.sty。留空只列出本地安装情况。',
-        obj({ version: str('system 是内置 2025，2026 是可选下载版'), query: str('包名或文件名') })),
+        obj({ version: str('TeX Live 年份或 system，默认当前项目版本'), query: str('包名或文件名') })),
       fn('install_python_packages', '为当前项目安装 Python wheel 依赖，后续工作区脚本可复用。只接受包名或 name==version，不接受 URL、脚本或本地路径。',
         obj({ packages: { type: 'array', minItems: 1, maxItems: 20, items: str('例如 seaborn 或 seaborn==0.13.2') } }, ['packages'])),
     ] : []),
@@ -382,7 +382,7 @@ export function getToolDefinitions() {
         name: str('技能名'),
         file: str('可选：文件相对路径，支持逗号分隔批量读取；以 / 结尾则读取整个目录；../<技能名>/<文件> 表示兄弟技能内的文件，例如 "../nature-shared/core/ethics.md"'),
       }, ['name'])),
-    fn('run_skill_script', desktop ? '在技能临时副本中用内置 Python 执行 .py 文件，工作目录为脚本所在目录。禁止联网或启动子进程。只返回文本输出，不写回文件。需允许执行脚本，确认模式禁用，限时 60 秒。'
+    fn('run_skill_script', desktop ? '在技能临时副本中用桌面 Python 执行 .py 文件，工作目录为脚本所在目录。禁止联网或启动子进程。只返回文本输出，不写回文件。需允许执行脚本，确认模式禁用，限时 60 秒。'
       : '执行技能目录内的脚本（.py 用 python3、.sh 用 bash，其他按可执行文件运行）。以脚本所在目录为工作目录，超时 60 秒；需允许执行脚本',
       obj({
         skill: str('技能名'),
@@ -838,7 +838,7 @@ async function renderFigurePdfPage(bytes, page, signal) {
 
 function desktopVersion(input, project) {
   const key = input.version || project.tex_version || 'system';
-  return key === '2025' ? 'system' : key;
+  return key === systemYear ? 'system' : key;
 }
 const TOOL_IMPLS = {
   async inspect_runtime_resources(_input, ctx) {
@@ -857,7 +857,7 @@ const TOOL_IMPLS = {
     return withRuntimeResourceAccess(ctx, (project, options) => installPythonPackages(project.id, input.packages, options));
   },
   install_tex_runtime(input, ctx) {
-    return withRuntimeResourceAccess(ctx, (_project, options) => installDesktopTex(input.version, options));
+    return withRuntimeResourceAccess(ctx, (_project, options) => installDesktopTex(desktopVersion(input, ctx.project), options));
   },
   async search_tex_packages(input, ctx) {
     const version = desktopVersion(input, ctx.project);

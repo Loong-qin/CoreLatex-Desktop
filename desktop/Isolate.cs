@@ -139,7 +139,8 @@ internal static class Isolate {
     static int Main(string[] args) {
         try {
             if (args.Length == 1 && args[0] == "--prepare") {
-                foreach (var component in new[] {"python", "tex", "poppler"}) RuntimeCapability(component);
+                foreach (var component in new[] {"python", "tex", "poppler"})
+                    if (Directory.Exists(Path.Combine(Root, component))) RuntimeCapability(component);
                 return 0;
             }
             if (args.Length < 6 || P.Size != 8) throw new ArgumentException("Windows x64 required");
@@ -150,7 +151,19 @@ internal static class Isolate {
             if (!python && tool != "tex" && tool != "poppler") throw new ArgumentException("tool");
             var home = Environment.GetEnvironmentVariable("HOME");
             var name = "CoreLatex." + tool + "." + (python ? Guid.NewGuid().ToString("N") : scope);
-            var capability = RuntimeCapability(tool);
+            var capability = ReadCapability(tool);
+            var embeddedTool = Path.Combine(Root, tool);
+            if (exe.StartsWith(embeddedTool + @"\", StringComparison.OrdinalIgnoreCase)) {
+                Grant(embeddedTool, new SecurityIdentifier(capability), FileSystemRights.ReadAndExecute);
+            } else if (tool != "tex") {
+                var tools = Environment.GetEnvironmentVariable("CORELATEX_TOOLS_DIR");
+                if (String.IsNullOrEmpty(tools) || !Path.IsPathRooted(tools)) throw new IOException("缺少运行环境目录");
+                var folder = Path.Combine(tools, tool);
+                var bin = python ? folder : Path.Combine(folder, "Library", "bin");
+                if (!String.Equals(Path.GetDirectoryName(Path.GetFullPath(exe)), bin, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("未知工具目录");
+                Grant(folder, new SecurityIdentifier(capability), FileSystemRights.ReadAndExecute);
+            }
             using (var guard = new Mutex(false, @"Local\" + name)) {
                 try { guard.WaitOne(); } catch (AbandonedMutexException) {}
                 try {
@@ -189,10 +202,12 @@ internal static class Isolate {
                         var embedded = Path.Combine(Root, "tex");
                         if (String.Equals(embedded, tree, StringComparison.OrdinalIgnoreCase)) edition = "system";
                         else {
-                            if (edition != "2026" || !String.Equals(tree, Path.Combine(runtime, "texlive", edition), StringComparison.OrdinalIgnoreCase))
+                            if ((edition != "2024" && edition != "2025" && edition != "2026") ||
+                                !String.Equals(tree, Path.Combine(runtime, "texlive", edition), StringComparison.OrdinalIgnoreCase))
                                 throw new IOException("未知 TeX 目录");
                             Grant(tree, new SecurityIdentifier(texData), FileSystemRights.ReadAndExecute);
                         }
+                        if (edition == "2025") edition = "system";
                         var packages = Path.Combine(runtime, "texmf", edition);
                         if (Directory.Exists(packages)) Grant(packages, new SecurityIdentifier(texData), FileSystemRights.ReadAndExecute);
                         // Finish inherited ACL changes before the recorder's input boundary.

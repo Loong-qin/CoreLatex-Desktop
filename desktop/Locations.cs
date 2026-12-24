@@ -9,7 +9,7 @@ internal static class Locations {
     const string Pointer = ".corelatex-profile";
     const string Installed = ".corelatex-install";
     const string Storage = ".corelatex-storage";
-    const string Version = "CoreLatex 1.3.3";
+    const string Version = "CoreLatex 1.3.4";
     // The uninstaller owns only these entries, never the whole selected folder.
     static readonly string[] ProgramItems = {
         "runtime", "server", "web", "CoreLatex.exe", "Uninstall.exe", "WebView2Loader.dll",
@@ -130,7 +130,12 @@ internal static class Locations {
         install = LocalPath(install, "软件安装位置");
         profile = LocalPath(profile, "数据存储位置");
         CheckLayout(install, profile);
-        // Longest relative filename shipped in the runtime is 157 characters.
+        // Preserve the path budget for existing installations.
+        foreach (var component in new[] { "runtime", "server", "web" }) {
+            var folder = Path.Combine(install, component);
+            if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("程序组件不能使用重定向目录。");
+        }
         if (install.Length > 101) throw new IOException("安装路径过长。请将软件目录缩短至 101 个字符以内。");
         bool shared = String.Equals(install, profile, StringComparison.OrdinalIgnoreCase);
         bool occupied = HasEntries(install, ProgramItems);
@@ -162,46 +167,8 @@ internal static class Locations {
         return profile;
     }
 
-    // Never overlay formats, executable files and package indexes from different
-    // TeX years. Only the application's runtime\tex is swapped on upgrade.
-    // The transaction record lives in this run's private NSIS scratch folder.
-    internal static void SwapTex(string install, string scratch, string action) {
-        var runtime = Path.Combine(install, "runtime");
-        var tex = Path.Combine(runtime, "tex");
-        var record = Path.Combine(scratch, "previous-tex.txt");
-        if (!RecognizedInstall(install) || !Directory.Exists(runtime)) return;
-        if ((File.GetAttributes(runtime) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("运行环境不能使用重定向目录。");
-        if (Directory.Exists(tex) && (File.GetAttributes(tex) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("内置 TeX 不能使用重定向目录。");
-        if (action == "stage") {
-            if (!Directory.Exists(tex)) return;
-            string id = Guid.NewGuid().ToString("N").Substring(0, 8);
-            var backup = Path.Combine(runtime, id);
-            if (Directory.Exists(backup) || File.Exists(record)) throw new IOException("临时目录已占用。");
-            Directory.Move(tex, backup);
-            try { File.WriteAllText(record, id, Encoding.ASCII); }
-            catch { Directory.Move(backup, tex); throw; }
-            return;
-        }
-        if (!File.Exists(record)) return;
-        string previous = File.ReadAllText(record);
-        if (!System.Text.RegularExpressions.Regex.IsMatch(previous, @"\A[a-f0-9]{8}\z"))
-            throw new IOException("安装记录无效。");
-        string old = Path.Combine(runtime, previous);
-        if (!Directory.Exists(old) || (File.GetAttributes(old) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("上个版本的 TeX 文件夹无效。");
-        if (action == "restore") {
-            if (Directory.Exists(tex)) Directory.Delete(tex, true);
-            Directory.Move(old, tex);
-        } else if (action == "finish") {
-            if (!File.Exists(Path.Combine(tex, "bin", "windows", "pdflatex.exe")))
-                throw new IOException("新版本的 TeX 文件不完整。");
-            Directory.Delete(old, true);
-        } else throw new IOException("无效的安装步骤。");
-        File.Delete(record);
-    }
-
+    // Lightweight updates never replace the previous TeX or Python directories.
+    // Downloaded environments live in the profile, outside the application payload.
 #if DIRECTORY_HELPER
     // Paths travel as UTF-16 data through the installer's private scratch
     // directory. No user-provided folder text becomes command line syntax.
@@ -223,10 +190,6 @@ internal static class Locations {
             var profile = LocalPath(paths[1], "数据存储位置");
             Validate(install, profile);
             if (args[0] == "check") return 0;
-            if (args[0] == "stage" || args[0] == "restore" || args[0] == "finish") {
-                SwapTex(install, root, args[0]);
-                return 0;
-            }
             if (args[0] == "prepare") {
                 Directory.CreateDirectory(install);
                 Directory.CreateDirectory(profile);

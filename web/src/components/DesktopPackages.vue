@@ -5,11 +5,12 @@ import { api } from '../api.js';
 import { versionLabel } from '../stores/desktopTex.js';
 import { useUiStore } from '../stores/ui.js';
 
-const props = defineProps({ versions: { type: Array, required: true } });
+const props = defineProps({ versions: { type: Array, required: true }, preferredVersion: String, pythonReady: Boolean });
 const ui = useUiStore();
 const available = computed(() => props.versions.filter(item => item.enabled && item.available));
-const selected = ref('');
-const runtime = computed(() => available.value.find(item => item.version === selected.value) ?? available.value[0]);
+const selected = ref(props.preferredVersion || 'system');
+const runtime = computed(() => available.value.find(item => item.version === selected.value)
+  ?? available.value.find(item => item.version === 'system') ?? available.value[0]);
 const installed = shallowRef([]);
 const matches = shallowRef([]);
 const matchCount = ref(0);
@@ -34,7 +35,7 @@ const installHint = computed(() => {
   return '';
 });
 // A file or partial name can find a package without being its installable name.
-const canInstall = computed(() => !busy.value && requested.value.length && !installHint.value &&
+const canInstall = computed(() => props.pythonReady && !busy.value && requested.value.length && !installHint.value &&
   (!searched.value || matches.value.some(pkg => pkg.name === searched.value && !pkg.installed && pkg.installable !== false)));
 const pageSize = 8;
 const pages = reactive({ results: 1, managed: 1, bundled: 1 });
@@ -82,6 +83,7 @@ watch(query, () => {
 // installation checks use the local inventory, including work started by an agent.
 async function request(action, payload) {
   if (!runtime.value || phase.value || (installing.value && action !== 'poll')) return;
+  if (!props.pythonReady && (action === 'install' || action === 'search')) return;
   stopFollowing();
   controller = new AbortController();
   const { signal } = controller;
@@ -177,10 +179,11 @@ onBeforeUnmount(stopFollowing);
     </div>
     <p v-if="!runtime">安装可用的 TeX Live 版本后，即可在这里管理宏包。</p>
     <template v-else>
-      <p>输入包名可筛选本地列表，也可以按包名或文件名联网搜索。直接安装多个宏包时，用空格或逗号分隔包名。</p>
+      <p v-if="pythonReady">输入包名可筛选本地列表，也可以按包名或文件名联网搜索。直接安装多个宏包时，用空格或逗号分隔包名。</p>
+      <p v-else>可按包名筛选本地列表。联网搜索和安装宏包需先在上方安装 Python。</p>
       <form class="package-form" @submit.prevent="search">
         <el-input v-model="query" aria-label="宏包名称" placeholder="输入宏包名，如 cleveref、siunitx" clearable />
-        <el-button :icon="Search" native-type="submit" :loading="phase === 'search'" :disabled="busy || names.length !== 1">搜索</el-button>
+        <el-button :icon="Search" native-type="submit" :loading="phase === 'search'" :disabled="!pythonReady || busy || names.length !== 1">搜索</el-button>
         <el-button type="primary" :icon="Download" class="package-install" :disabled="!canInstall"
           @click="request('install', requested)">
           {{ names.length && !requested.length ? '已安装' : requested.length > 1 ? '安装 ' + requested.length + ' 个宏包' : '安装' }}

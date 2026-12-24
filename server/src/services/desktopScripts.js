@@ -7,7 +7,7 @@ import { scriptDirectory, snapshotScriptWorkspace, validScriptName } from './des
 import { runProcess } from './process.js';
 
 const runner = fileURLToPath(new URL('./desktopScriptRunner.py', import.meta.url));
-const usage = '桌面版仅支持内置 Python。请使用 python 脚本.py [参数] 或 python -c "代码"，不能使用 shell 命令。';
+const usage = '桌面版仅支持桌面 Python。请使用 python 脚本.py [参数] 或 python -c "代码"，不能使用 shell 命令。';
 
 // This is argument splitting, not a shell. No expansions, pipes, redirection
 // or command substitution. Preserve Windows path separators and empty args.

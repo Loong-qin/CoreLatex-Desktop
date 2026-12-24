@@ -33,7 +33,7 @@
       <div class="grow"></div>
       <DesktopCompileSettings v-if="DESKTOP && store.projectId"
         :preview-visible="rightShown && store.rightTab === 'pdf'"
-        @open-preview="showCompilePreview" @compile="compileWithPreview" />
+        @open-preview="showCompilePreview" @compile="onSaveCompile(true)" />
       <div class="layout-actions" aria-label="布局控制">
         <button v-if="!DESKTOP" class="ghost icon-btn focus-toggle" :class="{ active: focusMode }" :aria-pressed="focusMode" :disabled="fullscreenPending" :title="focusMode ? '退出全屏专注（Esc）' : '全屏专注（Ctrl/Cmd + Shift + F）'" @click="toggleFocus">
           <el-icon><FullScreen /></el-icon><span>{{ focusMode ? '退出全屏' : '专注' }}</span>
@@ -66,6 +66,12 @@
           <ProjectSwitcher compact :project="store.project" :workspace-projects="workspaceProjects" />
           <ProjectWorkspaceTabs vertical :projects="workspaceProjects" :active-project-id="activeWorkspaceId" @activate="workspace.activateProject" @close="workspace.closeProject" />
         </section>
+        <button v-if="DESKTOP" type="button" class="rail-btn app-settings"
+          :title="updates.available ? '应用设置 · 有新版本可用' : '应用设置'" aria-label="应用设置"
+          :aria-description="updates.available ? '有新版本可用，进入版本与管理' : undefined"
+          @click="router.push(updates.available ? updateSettings : '/settings')">
+          <el-icon class="rail-icon" aria-hidden="true"><Setting /></el-icon><DesktopUpdateDot />
+        </button>
       </nav>
 
       <button v-if="overlayVisible" class="panel-backdrop" aria-label="关闭侧面板" @click="closeOverlay"></button>
@@ -139,8 +145,11 @@ import {
 import { ElMessageBox } from 'element-plus';
 import UiIcon from '../components/UiIcon.vue';
 import { useEditorStore } from '../stores/editor.js';
+import { installing, useProjectTex, versionLabel } from '../stores/desktopTex.js';
 import { useAuthStore } from '../stores/auth.js';
 import { useUiStore } from '../stores/ui.js';
+import { updateSettings, useDesktopUpdatesStore } from '../stores/desktopUpdates.js';
+import DesktopUpdateDot from '../components/DesktopUpdateDot.vue';
 import { useAgentStore } from '../stores/agent.js';
 import { collaboration, desktopFiles } from '#editor-files';
 import { DESKTOP } from '../lib/platform.js';
@@ -171,7 +180,9 @@ import ProjectWorkspaceTabs from '../components/editor/ProjectWorkspaceTabs.vue'
 const ReviewPanel = DESKTOP ? null : defineAsyncComponent(() => import('../components/editor/ReviewPanel.vue'));
 const route = useRoute();
 const router = useRouter();
+const updates = DESKTOP ? useDesktopUpdatesStore() : null;
 const store = useEditorStore();
+const desktopTex = DESKTOP ? useProjectTex(store) : null;
 const editorRuntime = useEditorRuntime();
 const projectContext = useProjectContext();
 const workspace = useWorkspaceContext();
@@ -516,16 +527,22 @@ function resetSidePanes() {
 }
 
 // Ctrl/Cmd+S：协同已实时落盘，这里触发编译（服务端会先 flush 防抖中的变更）
-function onSaveCompile() {
+function onSaveCompile(preview = false) {
   if (store.compile.status === 'running') return;
+  if (desktopTex && !desktopTex.ready.value) {
+    if (!rightShown.value || store.rightTab !== 'info') toggleRight('info');
+    const item = desktopTex.runtime.value;
+    const message = desktopTex.problem.value || (!desktopTex.tex.desktop ? '正在检测编译环境…'
+      : item && installing(item) ? `${versionLabel(item)} 正在安装，请稍后编译。`
+      : '请先下载或切换到可用的 TeX Live 版本。');
+    ui.toast(message, 'warn');
+    return;
+  }
+  if (preview) showCompilePreview();
   store.compileProject().catch((err) => ui.error(err.message || '编译失败'));
 }
 function showCompilePreview() {
   if (!rightShown.value || store.rightTab !== 'pdf') toggleRight('pdf');
-}
-function compileWithPreview() {
-  showCompilePreview();
-  onSaveCompile();
 }
 function onGlobalKeydown(e) {
   // Embedded editors, menus and dialogs get first refusal for their own shortcuts.
@@ -777,12 +794,16 @@ let automaticCompileStarted = false;
 let backgroundStartTimer = null;
 function startAutomaticCompileWhenReady() {
   if (!projectInitialized || automaticCompileStarted || !projectActive.value || !isCurrentSession()) return;
+  if (desktopTex && (desktopTex.tex.loading || (!desktopTex.tex.desktop && !desktopTex.tex.error))) return;
   const needsEditor = store.viewMode !== 'visual' && !!store.activeFile && isTextFilePath(store.activeFile);
   if (needsEditor && !(editorRuntime.view && editorRuntime.projectId === store.projectId && editorRuntime.filePath === store.activeFile)) return;
   automaticCompileStarted = true;
+  // An unconfigured desktop can still edit files and view the last published PDF.
+  if (desktopTex && !desktopTex.ready.value) return;
   store.compileProject().catch(() => {});
 }
-watch(() => [projectActive.value, store.viewMode, store.activeFile, editorRuntime.view, editorRuntime.projectId, editorRuntime.filePath], startAutomaticCompileWhenReady);
+watch(() => [projectActive.value, store.viewMode, store.activeFile, editorRuntime.view, editorRuntime.projectId,
+  editorRuntime.filePath, desktopTex?.tex.loading], startAutomaticCompileWhenReady);
 
 onMounted(async () => {
   attachViewEvents();
@@ -862,6 +883,8 @@ onBeforeUnmount(() => {
 .rail-btn { flex: none; width: 36px; height: 38px; border: none; background: transparent; border-radius: 7px; display: flex; align-items: center; justify-content: center; color: var(--fg-muted, var(--fg-dim)); position: relative; }
 .rail-workspaces { display: flex; flex-direction: column; align-items: center; align-self: stretch; flex: 1 1 0; min-height: 110px; margin-top: 10px; padding-top: 10px; padding-bottom: 8px; gap: 8px; border-top: 1px solid var(--border); }
 .rail-btn .el-icon { font-size: 18px; }
+.app-settings { margin: auto 0 8px; }
+.app-settings .update-dot { position: absolute; top: 4px; right: 3px; }
 .rail-btn:hover { background: var(--bg-hover); color: var(--fg); }
 .rail-btn.active { background: var(--accent-soft, var(--bg3)); color: var(--accent); }
 .rail-btn.active::before { content: ''; position: absolute; left: -6px; width: 3px; height: 18px; background: var(--accent); border-radius: 0 3px 3px 0; }

@@ -4,7 +4,7 @@
       <el-button v-if="!props.embedded" text native-type="button" @click="backToWorkspace"><el-icon aria-hidden="true"><Back /></el-icon>返回</el-button>
       <div>
         <h1>设置</h1>
-        <p>{{ DESKTOP ? '配置 CoreAgent、界面外观与本地运行环境。' : '配置 CoreAgent、外部工具与个人账户。' }}</p>
+        <p>{{ DESKTOP ? '配置 CoreAgent、界面外观和本地运行环境，管理软件更新。' : '配置 CoreAgent、外部工具与个人账户。' }}</p>
       </div>
     </header>
 
@@ -12,6 +12,7 @@
       <nav class="settings-nav" aria-label="设置分类">
         <button v-for="item in tabs" :key="item.id" type="button" :aria-current="tab === item.id ? 'page' : undefined" :class="{ active: tab === item.id }" @click="chooseTab(item.id)">
           <span class="nav-icon" aria-hidden="true"><el-icon><component :is="item.icon" /></el-icon></span>{{ item.label }}
+          <DesktopUpdateDot v-if="item.id === 'updates'" />
         </button>
       </nav>
       <div class="layout-resizer" role="separator" tabindex="0" aria-label="调整设置导航宽度" aria-orientation="vertical" :aria-valuenow="navWidth" :aria-valuemin="150" :aria-valuemax="320" title="拖动或按方向键调整面板宽度" @pointerdown="startNavDrag" @keydown="resizeNavByKey"></div>
@@ -33,6 +34,7 @@
           <StylePresetSettings v-if="DESKTOP || auth.token" :key="auth.token" />
         </template>
 
+        <DesktopUpdates v-else-if="DESKTOP && tab === 'updates'" />
         <div v-else-if="loading && tab !== 'system'" class="loading-state" v-loading="true">正在读取设置…</div>
 
         <template v-else-if="tab === 'agent'">
@@ -331,6 +333,7 @@
 import ModelProviderSettings from '../components/ModelProviderSettings.vue';
 import { DESKTOP } from '../lib/platform.js';
 import StylePresetSettings from '../components/StylePresetSettings.vue';
+import DesktopUpdateDot from '../components/DesktopUpdateDot.vue';
 import { previewCompletionSound, setCompletionSoundEnabled } from '../lib/agentCompletionSound.js';
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { onBeforeRouteLeave, useRouter } from 'vue-router';
@@ -340,13 +343,14 @@ import { useAgentStore } from '../stores/agent.js';
 import { useUiStore } from '../stores/ui.js';
 import { api } from '../api.js';
 import SubagentSettings from '../components/SubagentSettings.vue';
-import { Back, Check, MagicStick, ChatDotSquare, Document, Connection, Collection, User, Setting, Monitor, Brush, Sunny, Moon } from '@element-plus/icons-vue';
+import { Back, Check, MagicStick, ChatDotSquare, Document, Connection, Collection, User, Setting, Monitor, Brush, Sunny, Moon, Refresh } from '@element-plus/icons-vue';
 import { DEFAULT_CONTEXT_LENGTH, DEFAULT_PROVIDER_URLS, buildSettingsPatch, normalizeSettings, parseArgsText, parseEnvText, createSettingsId } from '../lib/settings.js';
 import { PALETTES, MODE_LABELS, GLASS_LEVELS, appearanceState, setThemePref, setGlassPref, setPalettePref, subscribeAppearance, paletteById } from '../lib/theme.js';
 
 const RuntimeSettings = DESKTOP ? null : defineAsyncComponent(() => import('../components/RuntimeSettings.vue'));
 const serverFeatures = !DESKTOP;
 const DesktopRuntime = DESKTOP ? defineAsyncComponent(() => import('../components/DesktopRuntime.vue')) : null;
+const DesktopUpdates = DESKTOP ? defineAsyncComponent(() => import('../components/DesktopUpdates.vue')) : null;
 const modelProvider = ref(null);
 const router = useRouter();
 const auth = useAuthStore();
@@ -360,6 +364,7 @@ const props = defineProps({ embedded: Boolean, selectedTab: String });
 const emit = defineEmits(['navigate']);
 
 async function confirmLeave() {
+  if (!await flushAgentSettings()) return false;
   try {
     await modelProvider.value?.checkSaved();
     return true;
@@ -467,7 +472,10 @@ const tabs = computed(() => [
   { id: 'appearance', label: '外观', icon: Brush },
   ...(DESKTOP ? [] : [{ id: 'mcp', label: 'MCP 服务器', icon: Connection }]),
   { id: 'skills', label: 'Skills', icon: Collection },
-  ...(DESKTOP ? [{ id: 'runtime', label: '运行环境', icon: Monitor }] : [{ id: 'account', label: '账号与安全', icon: User }]),
+  ...(DESKTOP ? [
+    { id: 'runtime', label: '运行环境', icon: Monitor },
+    { id: 'updates', label: '版本与管理', icon: Refresh },
+  ] : [{ id: 'account', label: '账号与安全', icon: User }]),
   ...(!DESKTOP && auth.isAdmin ? [
     { id: 'system', label: '系统设置', icon: Setting },
     { id: 'runtime', label: '运行环境', icon: Monitor },
@@ -520,10 +528,17 @@ function scheduleSave() {
   autoSaveTimer = setTimeout(() => save(true), 800);
 }
 watch(() => JSON.stringify(snapshot()), scheduleSave);
+// Opening an update notification can unmount the embedded settings page.
+// Wait for any in-flight save and include edits made while it was pending.
+async function flushAgentSettings() {
+  if (saving.value && !await pendingSave) return false;
+  while (baseline.value && dirty.value) {
+    if (!await save(true)) return false;
+  }
+  return true;
+}
 const unregisterClose = desktopFiles?.beforeClose(async () => {
-  await pendingSave;
-  if (baseline.value && dirty.value) await save(true);
-  if (baseline.value && dirty.value) throw new Error('智能体设置尚未保存，请重试。');
+  if (!await flushAgentSettings()) throw new Error('智能体设置尚未保存，请重试。');
   await modelProvider.value?.checkSaved();
 });
 onBeforeUnmount(() => {
@@ -556,6 +571,7 @@ async function submitSettings(silent) {
     if (!silent) notify('设置已保存');
   } catch (error) { if (!settingsDisposed && isSettingsSessionCurrent()) ui.error(error.message || '保存失败'); }
   finally { saving.value = false; if (saved && dirty.value) scheduleSave(); }
+  return saved;
 }
 function addMcp() { mcpServers.value.push({ id: createSettingsId('mcp'), name: '', command: '', argsText: '', envText: '' }); }
 function removeMcp(index) { mcpServers.value.splice(index, 1); }
@@ -761,6 +777,7 @@ onBeforeUnmount(() => unsubscribeAppearance?.());
 .settings-nav button:hover .nav-icon { color: var(--fg); }
 .settings-nav button.active .nav-icon { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .settings-nav button { gap: 0; }
+.settings-nav .update-dot { margin-left: 5px; }
 .switch-row { padding-inline: 12px; margin-inline: -12px; transition: background-color var(--motion-hover) var(--ease-standard); }
 .switch-row:hover { background: var(--glass-inset); }
 .section-heading h2 { display: flex; align-items: center; gap: 9px; }

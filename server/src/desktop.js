@@ -8,6 +8,8 @@ import { usageForUserAsync } from './quotas.js';
 import { asyncHandler, sendCancellableJson } from './util.js';
 import { maintenanceStatus } from './services/maintenance.js';
 import { managingTex } from './services/desktopTexInstall.js';
+import { startTool, toolState, toolsBusy } from './services/desktopTools.js';
+import { createUpdater } from './services/desktopUpdates.js';
 import { managingPython } from './services/desktopPythonPackages.js';
 
 // Desktop files must never be opened on top of a server database. Check the
@@ -70,8 +72,18 @@ export function mountDesktop(app, session) {
       usage: req.query.summary === '1' ? undefined : await usageForUserAsync(session.user, { signal }),
     }));
   }));
+  const update = createUpdater({ currentVersion: '1.3.4' });
+  const base = '/api/desktop/updates';
+  app.get(base, (_req, res) => res.json(update.status()));
+  app.post(base + '/check', asyncHandler(async (_req, res) => res.json(await update.check())));
+  app.post(base + '/download', asyncHandler(async (_req, res) => res.status(202).json(update.start())));
+  app.post(base + '/cancel', asyncHandler(async (_req, res) => res.json(await update.cancel())));
+  app.get(base + '/installer', asyncHandler(async (_req, res) => res.type('text/plain').send(await update.installerHash())));
+  const tool = '/api/desktop/tools/:name/download';
+  app.get(tool, (req, res) => res.json(toolState(req.params.name)));
+  app.post(tool, (req, res) => res.status(202).json(startTool(req.params.name)));
   app.get('/api/desktop/busy', (_req, res) => {
     const { runs, compiles } = maintenanceStatus(getDb());
-    res.json({ busy: Boolean(runs.length || compiles.length || managingTex() || managingPython()) });
+    res.json({ busy: Boolean(runs.length || compiles.length || managingTex() || managingPython() || toolsBusy() || update.busy()) });
   });
 }

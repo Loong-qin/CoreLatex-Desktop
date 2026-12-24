@@ -9,10 +9,11 @@ import { runProcess } from './process.js';
 import { desktop, desktopPaths, desktopCapabilities, desktopEnvironment, isolationBroker } from './desktopToolchain.js';
 import { runtimeEnvironment, getRuntimeResourceRevision, bumpRuntimeResourceRevision, withRuntimeInstallLock, currentRuntimeInstallOwnerId } from './runtimeEnvironment.js';
 import { SUPPORTED_TEX_VERSIONS, texRepositories, verifyTexRepository } from './texMirrors.js';
-import { editions, managedBin, installRoot } from './desktopTexCatalog.js';
+import { editions, managedBin, installRoot, systemYear, texYear } from './desktopTexCatalog.js';
+import { toolStatuses } from './desktopTools.js';
 import { downloadState } from './desktopTexInstall.js';
 
-export const TEX_VERSIONS = desktop ? ['2025', ...Object.keys(editions)] : [...SUPPORTED_TEX_VERSIONS];
+export const TEX_VERSIONS = desktop ? Object.keys(editions).map(texYear).sort() : [...SUPPORTED_TEX_VERSIONS];
 export const DEFAULT_TEX_VERSION = desktop ? 'system' : '2024';
 export const TEX_RUNTIME_ROOT = path.join(DATA_DIR, 'runtime', 'texlive');
 const key = 'tex_runtimes';
@@ -53,29 +54,28 @@ function desktopRuntime() {
   const paths = desktopPaths();
   const capabilities = desktopCapabilities(paths);
   capabilities.isolation = !!isolationBroker();
-  const result = capabilities.engines.length ? probe(paths.tex, capabilities.engines[0])
-    : { available: false, error: '未找到 TeX Live 编译器，请修复安装。' };
-  if (!capabilities.isolation && result.available) {
-    return { item: { version: 'system', label: 'TeX Live', enabled: true, installed: true, available: false,
-      error: '缺少 Windows 隔离组件，请修复安装。' }, capabilities, binDir: paths.tex };
+  const legacy = paths.tex && !managedBin('system');
+  if (!legacy) {
+    const { item, binDir } = desktopDownload('system');
+    return { item, capabilities, binDir };
   }
-  const item = {
-    version: 'system',
-    label: '内置 TeX Live' + (result.detectedVersion ? ' ' + result.detectedVersion : ''),
-    enabled: true, installed: !!capabilities.engines.length, available: result.available,
-    detectedVersion: result.detectedVersion || null, error: result.error,
+  const result = probe(paths.tex);
+  const item = { version: 'system', label: 'TeX Live ' + (result.detectedVersion || systemYear),
+    enabled: true, installed: true, available: result.available && capabilities.isolation,
+    detectedVersion: result.detectedVersion || null, error: !capabilities.isolation ? '缺少 Windows 隔离组件，请修复安装。' : result.error,
   };
   return { item, capabilities, binDir: paths.tex };
 }
 function desktopDownload(version) {
+  const year = texYear(version);
   const binDir = managedBin(version);
   const { engines, bibtex, synctex } = desktopCapabilities({ tex: binDir });
   const installed = !!binDir;
   const available = installed && engines.length === 3 && bibtex && synctex &&
-    probe(binDir).detectedVersion === version && !!isolationBroker();
-  const item = { version, enabled: true, installed, available, engines, label: 'TeX Live ' + version,
-    detectedVersion: installed ? version : null, downloadable: true, downloadBytes: editions[version].bytes,
-    download: downloadState(version), warning: editions[version].warning,
+    probe(binDir).detectedVersion === year && !!isolationBroker();
+  const download = downloadState(version);
+  const item = { version, enabled: true, installed, available, engines, label: 'TeX Live ' + year,
+    detectedVersion: installed ? year : null, downloadable: true, downloadBytes: download.total, download,
     error: installed && !available ? '编译环境不完整，请检查安装或重新下载。' : '' };
   return { binDir, item };
 }
@@ -109,8 +109,11 @@ export function listTexRuntimes({ admin = false } = {}) {
   if (desktop) {
     const { item, capabilities, binDir } = desktopRuntime();
     if (admin) Object.assign(item, { binDir, managed: false });
-    const versions = [{ ...item, engines: capabilities.engines }, ...Object.keys(editions).map(v => desktopDownload(v).item)];
-    return { defaultVersion: DEFAULT_TEX_VERSION, versions, desktop: { ...capabilities, installRoot } };
+    const versions = TEX_VERSIONS.map(year => year === systemYear
+      ? { ...item, engines: capabilities.engines } : desktopDownload(year).item);
+    const fallback = versions.find(v => v.available);
+    if (fallback && !item.available) Object.assign(capabilities, { engines: fallback.engines, bibtex: true, synctex: true });
+    return { defaultVersion: DEFAULT_TEX_VERSION, versions, desktop: { ...capabilities, installRoot, tools: toolStatuses() } };
   }
   const config = readConfig();
   return { defaultVersion: DEFAULT_TEX_VERSION, versions: ['system', ...TEX_VERSIONS].map(version => {
@@ -140,17 +143,17 @@ export function configureTexRuntime(version, patch = {}) {
 export function resolveTexRuntime(version = DEFAULT_TEX_VERSION, { allowDisabled = false } = {}) {
   validVersion(version);
   if (desktop) {
-    if (Object.hasOwn(editions, version)) {
+    if (version !== 'system' && Object.hasOwn(editions, version)) {
       const { item, binDir } = desktopDownload(version);
       if (!item.available) throw new HttpError(409, item.error || '请先在编译器菜单中下载 TeX Live ' + version + '。');
       return { ...item, binDir, managed: true, revision: getRuntimeResourceRevision(), env: desktopEnvironment(binDir) };
     }
     const { item, binDir } = desktopRuntime();
-    if (!item.available) throw new HttpError(503, item.error);
+    if (!item.available) throw new HttpError(409, item.error || '请先在编译器菜单中下载 ' + item.label + '。');
     if (version !== 'system' && version !== item.detectedVersion) {
       throw new HttpError(409, '本机未安装 TeX Live ' + version + '，请在编译设置中选择 ' + item.label + '。');
     }
-    return { ...item, binDir, managed: false, revision: getRuntimeResourceRevision(), env: desktopEnvironment(binDir) };
+    return { ...item, binDir, managed: !!item.downloadable, revision: getRuntimeResourceRevision(), env: desktopEnvironment(binDir) };
   }
   // Legacy/system compilation keeps the ambient toolchain without executing
   // an extra engine process. Version probing belongs to discovery/configuration;

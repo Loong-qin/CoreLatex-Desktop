@@ -5,14 +5,17 @@ import { HttpError } from '../util.js';
 
 // Only official locked release assets are accepted. The UI and agent supply a
 // version key, never a URL, drive, archive path, or shell command.
+export const systemYear = '2025';
 export const editions = Object.freeze({
-  '2026': { tag: 'v2026.12.04', bytes: 247208730, sha256: '9f9bcabca00fa0a776cb709c090176baf8cf1e210ec4cd23d13ead35ba24cf97',
-    warning: '部分文稿使用此版 pdfLaTeX 可能异常退出，遇到此情况请切回内置版。' },
+  '2024': { tag: 'v2025.02', bytes: 248638199, sha256: 'eebfcce48f31b40dbc4d256d561c271f9c4dfbbfebfb4908f42cde8cce8c3b30' },
+  system: { tag: 'v2026.02', bytes: 255181493, sha256: 'a6256d9407a0b1c18d1f8846c9b016b588dd091720b49e22348c25c9ec5b0f53' },
+  '2026': { tag: 'v2026.12.04', bytes: 247208730, sha256: '9f9bcabca00fa0a776cb709c090176baf8cf1e210ec4cd23d13ead35ba24cf97' },
 });
 export const installRoot = path.join(DATA_DIR, 'runtime', 'texlive');
 export const packageRoot = path.join(DATA_DIR, 'runtime', 'texmf');
 export const marker = '.corelatex-tex.json';
 
+export const texYear = version => version === 'system' ? systemYear : version;
 export function edition(version) {
   if (!DESKTOP || typeof version !== 'string' || !Object.hasOwn(editions, version))
     throw new HttpError(400, '请选择列表中的可下载版本。');
@@ -20,7 +23,7 @@ export function edition(version) {
 }
 export function texDirectory(version) {
   edition(version);
-  return path.join(installRoot, version);
+  return path.join(installRoot, texYear(version));
 }
 export function checkedDirectory(folder) {
   const real = fs.realpathSync.native(folder);
@@ -41,7 +44,7 @@ export function managedBin(version) {
 }
 export function texKey(bin) {
   if (DESKTOP && bin) for (const version of Object.keys(editions)) {
-    if (!path.relative(path.join(installRoot, version, 'bin', 'windows'), bin)) return version;
+    if (!path.relative(path.join(installRoot, texYear(version), 'bin', 'windows'), bin)) return version;
   }
   return 'system';
 }

@@ -41,7 +41,7 @@ onDeactivated(() => { visible.value = false; });
           <el-icon v-if="problem" class="problem" aria-label="编译环境不可用"><Warning /></el-icon>
           <span class="picker-label">编译器</span>
           <strong>{{ engineNames[engine] || engine }}</strong>
-          <span class="runtime-name">{{ versionLabel(runtime || { version }, true) }}</span>
+          <span class="runtime-name">{{ versionLabel(runtime || { version }) }}</span>
           <UiIcon name="down" />
         </button>
       </template>
