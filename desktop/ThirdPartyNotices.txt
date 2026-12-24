@@ -17,6 +17,13 @@ https://github.com/rstudio/tinytex-releases/releases/tag/v2026.02
 https://tug.org/texlive/svn/
 https://ctan.org/
 See runtime/tex/LICENSE.TL, LICENSE.CTAN and the individual package notices.
+CM-Super fonts by Vladimir Volovich (GPL v2 or later with a font exception)
+https://ctan.org/pkg/cm-super
+See runtime/tex/texmf-dist/doc/fonts/cm-super/README and COPYING.
+NCCTOOLS including manyfoot by Alexander I. Rozhenko (LPPL)
+https://ctan.org/pkg/ncctools
+See runtime/tex/texmf-dist/doc/latex/ncctools/ and source/latex/ncctools/
+under runtime/tex/texmf-dist/ for the notices and corresponding sources.
 Yinshui fonts are licensed under SIL Open Font License 1.1.
 https://ctan.org/pkg/yinshui
 

@@ -8,7 +8,7 @@ import { projectDir } from '../config.js';
 import { getDb } from '../db.js';
 import { HttpError, safeJoin } from '../util.js';
 import { assertCompileQuota, recordCompileSeconds } from '../quotas.js';
-import { parseLatexLog } from './latexLog.js';
+import { latexPassLog, parseLatexLog } from './latexLog.js';
 import { flushProjectRooms } from '../collab.js';
 import { createCompileLease, startCompileLease, finishCompileLease } from './maintenance.js';
 
@@ -203,7 +203,7 @@ async function doPreviewCompile({ project, user, engine, texVersion, staged, sig
       const run = await runTex(eng, texFile, texDir, signal, runtime, '.build', inputCapture);
       if (run.spawnError) spawnError = run.spawnError;
       if (run.compileEvidence) compileEvidence = run.compileEvidence;
-      log = readLog(buildDir, base) || run.output;
+      log = latexPassLog(readLog(buildDir, base), run);
       if (spawnError) break;
       if (pass >= MAX_PASSES) break;
       const needRerun = /Rerun to get|Rerun LaTeX/i.test(log);
@@ -280,7 +280,6 @@ async function doCompile({ project, user, engine, texVersion, signal, captureInp
   const inputCapture = captureInputs ? await startInputCapture(buildDir, base, signal, runtime, eng, dir) : null;
   const startedAt = Date.now();
   let bibtexRan = false;
-  let output = '';
   let log = '';
   let spawnError = null;
   let compileEvidence;
@@ -291,10 +290,9 @@ async function doCompile({ project, user, engine, texVersion, signal, captureInp
   try {
     for (let pass = 1; pass <= MAX_PASSES; pass++) {
       const run = await runTex(eng, mainFile, dir, signal, runtime, WORK_DIRECTORY, inputCapture);
-      output = run.output;
       if (run.spawnError) spawnError = run.spawnError;
       if (run.compileEvidence) compileEvidence = run.compileEvidence;
-      log = readLog(buildDir, base) || output;
+      log = latexPassLog(readLog(buildDir, base), run);
       if (spawnError) break;
       if (pass >= MAX_PASSES) break;
       const needRerun = /Rerun to get|Rerun LaTeX/i.test(log);
@@ -336,7 +334,7 @@ async function doCompile({ project, user, engine, texVersion, signal, captureInp
   let logPath = null;
   try {
     const rel = `.build/compile-${jobId}.log`;
-    fs.writeFileSync(path.join(dir, rel), (log || output || '') + (desktop && spawnError ? '\n' + spawnError : ''));
+    fs.writeFileSync(path.join(dir, rel), log + (desktop && spawnError && !log.includes(spawnError) ? '\n' + spawnError : ''));
     logPath = rel;
     db.prepare('UPDATE compile_jobs SET log_path = ? WHERE id = ?').run(logPath, jobId);
   } catch {}
@@ -389,16 +387,16 @@ async function runTex(engine, mainFile, cwd, signal, runtime, outputDirectory, i
       sourceDir: cwd, outputDir: path.resolve(cwd, outputDirectory) });
     if (inputCapture) inputCapture.recorders.push(readCompilationRecorder(inputCapture.recorderPath, cwd, inputCapture.startedAt));
     return {
-      output: result.stdout + result.stderr,
+      stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode,
       spawnError: result.timedOut ? '编译超时，已强制终止'
         : desktop && [0xc0000374, 0xc0000005].includes(result.exitCode >>> 0)
           ? engine + ' 在 Windows 中异常退出（0x' + (result.exitCode >>> 0).toString(16).toUpperCase()
             + '）。请在「编译器」中切换' + (runtime.managed ? '到内置版' : '引擎或 TeX Live 版本') + '后重新编译。'
-        : result.exitCode !== 0 ? '编译进程异常退出（' + result.exitCode + '）' : null,
+        : result.exitCode !== 0 ? result.stderr.trim().slice(0, 500) || '编译进程异常退出（' + result.exitCode + '）' : null,
     };
   } catch (error) {
     signal?.throwIfAborted();
-    return { output: '编译引擎启动失败: ' + error.message, spawnError: error.message,
+    return { stderr: '编译引擎启动失败: ' + error.message, exitCode: 1, spawnError: error.message,
       compileEvidence: { status: 'unavailable', attempted: false, stage: 'compile', code: 'COMPILER_UNAVAILABLE', retryable: false, message: '编译引擎无法启动：' + error.message } };
   }
 }

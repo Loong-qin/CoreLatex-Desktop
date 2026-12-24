@@ -9,7 +9,7 @@ internal static class Locations {
     const string Pointer = ".corelatex-profile";
     const string Installed = ".corelatex-install";
     const string Storage = ".corelatex-storage";
-    const string Version = "CoreLatex 1.3.2";
+    const string Version = "CoreLatex 1.3.3";
     // The uninstaller owns only these entries, never the whole selected folder.
     static readonly string[] ProgramItems = {
         "runtime", "server", "web", "CoreLatex.exe", "Uninstall.exe", "WebView2Loader.dll",

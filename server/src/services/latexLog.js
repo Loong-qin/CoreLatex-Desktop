@@ -41,9 +41,32 @@ function topFile(stack, baseDir) {
 }
 
 const FILE_LINE_ERROR = /^((?:[A-Za-z]:)?[^\s:][^:]*\.[A-Za-z]{1,8}):(\d+):\s+(.*)$/;
+// Engine errors can occur after the last page and the source file's closing
+// parenthesis. pdfTeX writes "!pdfTeX error:" without the usual space.
+const ENGINE_ERROR = /(?:^|!)((?:pdfTeX|Lua(?:HB)?TeX|XeTeX) error\b.*)/i;
+const TOOL_FATAL = /^(?:\S+:\s*)?fatal:\s*\S/i;
 const ON_INPUT_LINE = /\s+on input line (\d+)\.?$/;
 const WARNING_START = /^(?:LaTeX|Package\s+[\w.@+-]+|Class\s+[\w.@+-]+)\s+Warning:\s*(.*)$/;
 const MAX_WARNING_CONT = 4;
+
+function errorMessage(line) {
+  if (line.startsWith('! ')) return line.slice(2).trim();
+  if (TOOL_FATAL.test(line)) return line.trim();
+  return line.match(ENGINE_ERROR)?.[1].trim();
+}
+
+// Some engines send the failure only to the terminal. Keep the transcript's
+// file stack and warnings rather than appending a second copy of every page.
+export function latexPassLog(transcript, { stdout = '', stderr = '', exitCode }) {
+  if (!transcript) return [stdout, stderr].filter(Boolean).join('\n');
+  if (!exitCode) return transcript;
+  const terminalError = stdout.split(/\r?\n/).find(line => errorMessage(line) || FILE_LINE_ERROR.test(line));
+  let log = transcript;
+  for (const extra of [terminalError, stderr.trim()]) {
+    if (extra && !log.includes(extra)) log += '\n' + extra;
+  }
+  return log;
+}
 
 /**
  * 解析 LaTeX 编译日志 → { errors: [{file,line,message}], warnings: [{file,line,message}] }
@@ -67,8 +90,8 @@ export function parseLatexLog(log, baseDir) {
       continue;
     }
 
-    if (line.startsWith('! ')) {
-      const message = line.slice(2).trim();
+    const message = errorMessage(line);
+    if (message) {
       let lineno = 0;
       for (let k = i + 1; k < Math.min(i + 6, lines.length); k++) {
         const lm = lines[k].match(/^l\.(\d+)/);
@@ -95,8 +118,8 @@ export function parseLatexLog(log, baseDir) {
           // A new diagnostic must not lend its line number to the previous
           // warning, or be consumed as part of it.
           const next = lines[k];
-          if (!next.trim() || FILE_LINE_ERROR.test(next) ||
-              /^(?:! |LaTeX\b|Package\s|Class\s|Document Class:|File:|Overfull |Underfull |\(\.?[\\/])/.test(next)) break;
+          if (!next.trim() || FILE_LINE_ERROR.test(next) || errorMessage(next) ||
+              /^(?:LaTeX\b|Package\s|Class\s|Document Class:|File:|Overfull |Underfull |\(\.?[\\/])/.test(next)) break;
           merged += ' ' + lines[k].trim();
           const lm = merged.match(ON_INPUT_LINE);
           if (lm) {

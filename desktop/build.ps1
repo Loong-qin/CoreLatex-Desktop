@@ -15,6 +15,15 @@ try {
     if (!(Select-String -LiteralPath '.build/runtime/tex/release-texlive.txt' -Pattern 'version 2025' -Quiet)) {
         throw 'Expected the TeX Live 2025 base. Run prepare.ps1 first.'
     }
+    $dist = '.build/runtime/tex/texmf-dist'
+    $pdfMap = '.build/runtime/tex/texmf-var/fonts/map/pdftex/updmap/pdftex.map'
+    if (!(Test-Path -LiteralPath "$dist/fonts/type1/public/cm-super/sfrm1000.pfb") -or
+        !(Test-Path -LiteralPath "$dist/doc/fonts/cm-super/COPYING") -or
+        !(Test-Path -LiteralPath "$dist/source/latex/ncctools/manyfoot.dtx") -or
+        !(Test-Path -LiteralPath "$dist/tex/latex/ncctools/manyfoot.sty") -or
+        !(Select-String -LiteralPath $pdfMap -Pattern '^tcrm1000\s+.*sfrm1000\.pfb' -Quiet)) {
+        throw 'Incomplete TeX runtime. Rebuild without -ReuseRuntime to include CM-Super and manyfoot.'
+    }
     # The extra 2026 macros are data only. No second engine ships in the payload.
     $extras = '.build/runtime/tex-addons/2026'
     New-Item -ItemType Directory -Force $extras | Out-Null

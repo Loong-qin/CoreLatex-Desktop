@@ -55,6 +55,12 @@ foreach ($item in $packages.PSObject.Properties) {
     $cache = if ($standalone) { 'packages' } else { 'packages-2025' }
     $archive = if ($standalone) { $archiveCurrent } else { $archive2025 }
     Get-BuildInput "$cache/$file" "$archive/$file" $item.Value
+    # Include upstream notices and sources without registering them as
+    # separate installable macro packages in the desktop package manager.
+    if ($item.Name -match '\.(doc|source)$') {
+        Expand-Payload -xf ".cache/$cache/$file" -C "$tex/texmf-dist" $Matches[1]
+        continue
+    }
     if ($item.Name -eq 'ttfutils') {
         # pdfLaTeX needs just these two static mappings for the Yinshui fonts.
         Expand-Payload -xf ".cache/$cache/$file" -C $tex texmf-dist/fonts/sfd/ttf2pk/Unicode.sfd texmf-dist/fonts/sfd/ttf2pk/UGBK.sfd
@@ -68,8 +74,31 @@ foreach ($item in $packages.PSObject.Properties) {
 $ctex2026 = (Get-Content tex-addons-2026.json -Raw | ConvertFrom-Json).ctex
 Get-BuildInput 'packages/ctex.tar.xz' "$archiveCurrent/ctex.tar.xz" $ctex2026
 Expand-Payload -xf .cache/packages/ctex.tar.xz -C "$tex/texmf-dist" tex/latex/ctex/fontset/ctex-fontset-yinshui.def tex/generic/ctex/zhmap/ctex-zhmap-yinshui.tex
-& "$tex/bin/windows/mktexlsr.exe" (Resolve-Path "$tex/texmf-dist").Path
+# Re-extracting TinyTeX also resets the index of texmf-config, where
+# updmap-sys keeps the enabled maps from a previous build.
+& "$tex/bin/windows/mktexlsr.exe" (Resolve-Path "$tex/texmf-dist").Path (Resolve-Path "$tex/texmf-config").Path
 if ($LASTEXITCODE) { throw 'mktexlsr failed' }
+# The isolated pdfTeX cannot spawn mktexpk. Register the scalable EC/TC
+# replacements in the private distribution once, before shipping it.
+$tree = (Resolve-Path $tex).Path
+$mapTool = [Diagnostics.ProcessStartInfo]::new("$tree\bin\windows\updmap-sys.exe")
+$mapTool.UseShellExecute = $false
+$mapTool.CreateNoWindow = $true
+$mapTool.WorkingDirectory = $tree
+$mapTool.Environment.Clear()
+foreach ($key in 'SystemRoot','WINDIR','TEMP','TMP','COMSPEC','PATHEXT') {
+    $mapTool.Environment[$key] = [Environment]::GetEnvironmentVariable($key)
+}
+$mapTool.Environment['PATH'] = "$tree\bin\windows;$env:SystemRoot\System32"
+$mapTool.Environment['USERPROFILE'] = $tree
+$mapTool.ArgumentList.Add('--force')
+foreach ($encoding in 't1','ts1','t2a','t2b','t2c','x2') {
+    $mapTool.ArgumentList.Add('--enable')
+    $mapTool.ArgumentList.Add("MixedMap=cm-super-$encoding.map")
+}
+$maps = [Diagnostics.Process]::Start($mapTool)
+$maps.WaitForExit()
+if ($maps.ExitCode) { throw 'Cannot register CM-Super in bundled TeX Live' }
 & "$runtime/node/node.exe" icon.cjs
 if ($LASTEXITCODE) { throw 'Windows icon generation failed' }
 Copy-Item .cache/webview/lib/net462/Microsoft.Web.WebView2.Core.dll,.cache/webview/lib/net462/Microsoft.Web.WebView2.WinForms.dll,.cache/webview/build/native/x64/WebView2Loader.dll -Destination .build
