@@ -61,18 +61,19 @@ onMounted(tex.load);
 
 <style scoped>
 header, .runtime-row { display: flex; align-items: center; gap: 16px; padding: 18px 0; }
-header { padding-top: 0; justify-content: space-between; }
+header { padding-top: 0; justify-content: space-between; flex-wrap: wrap; }
 h2 { font-size: 17px; margin: 0; font-weight: 600; }
 h3 { font-size: 14px; margin: 18px 0 0; }
 .check-note { margin-bottom: 12px; }
 code { user-select: text; margin-left: 5px; color: var(--fg); }
 p { color: var(--fg-dim); font-size: 12px; line-height: 1.7; margin: 5px 0 0; overflow-wrap: anywhere; }
-.runtime-row { border-top: 1px solid var(--border); font-size: 13px; }
+.runtime-row { border-top: 1px solid var(--border); font-size: 13px; overflow-wrap: anywhere; }
 .component-icon { flex: none; padding: 10px; width: 38px; height: 38px; border-radius: 10px; font-size: 18px; color: var(--accent); background: var(--accent-soft); }
 .runtime-row > span { margin-left: auto; color: var(--accent); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 12px; }
 .runtime-row > .missing, [role="alert"] { color: var(--danger); }
-@media (max-width: 800px) {
-  header, .runtime-row { gap: 10px; flex-wrap: wrap; }
-  .runtime-row > div { flex: 1 1 160px; min-width: 0; }
+@container settings-content (max-width: 360px) {
+  header { gap: 10px; }
+  .runtime-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; padding-block: 14px; }
+  .runtime-row > span { grid-column: 2; margin-left: 0; }
 }
 </style>

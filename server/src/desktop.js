@@ -72,7 +72,7 @@ export function mountDesktop(app, session) {
       usage: req.query.summary === '1' ? undefined : await usageForUserAsync(session.user, { signal }),
     }));
   }));
-  const update = createUpdater({ currentVersion: '1.3.9' });
+  const update = createUpdater({ currentVersion: '1.3.10' });
   const base = '/api/desktop/updates';
   app.get(base, (_req, res) => res.json(update.status()));
   app.post(base + '/check', asyncHandler(async (_req, res) => res.json(await update.check())));

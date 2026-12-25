@@ -26,6 +26,7 @@ const progress = computed(() => {
 
 <style scoped>
 small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; color: var(--fg-dim); }
+[role="status"] { font-variant-numeric: tabular-nums; text-wrap: balance; }
 [role="alert"] { color: var(--danger); }
 progress { display: block; margin-top: 7px; width: 100%; height: 6px; accent-color: var(--accent); }
 </style>

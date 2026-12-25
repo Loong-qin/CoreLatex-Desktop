@@ -426,6 +426,8 @@ watch(() => store.proposalReviewRequest, async (req) => {
 }
 .cs-actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
   margin-left: auto;
@@ -552,6 +554,19 @@ watch(() => store.proposalReviewRequest, async (req) => {
 .proposal-row.del code { color: color-mix(in srgb, var(--danger) 82%, var(--fg)); }
 .proposal-row .line-no { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .proposal-row .line-no + .line-no { border-right: 1px solid color-mix(in srgb, var(--border) 65%, transparent); margin-right: 6px; }
+.proposal-head .el-button { margin-left: 0; }
+@container editor-center (max-width: 510px) {
+  .cs-head, .cs-file, .draft-alert { padding-inline: 7px; gap: 4px 6px; }
+  .cs-actions { gap: 4px; }
+  .cs-actions .el-button { padding-inline: 6px; }
+  .file-path { flex-basis: 90px; }
+}
+@media (max-width: 540px) {
+  .proposal-head { gap: 6px; }
+  .proposal-row .line-no { width: 32px; padding-right: 4px; }
+  .diff-sign { width: 14px; }
+  .proposal-row code { padding-right: 4px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .cs-file, .rev-btn, .cs-chevron, .cs-toggle { transition: none; }
 }

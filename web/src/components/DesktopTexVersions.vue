@@ -83,4 +83,9 @@ button:not(.tex-switch), .installed, .missing { white-space: nowrap; }
 .tex-download .el-icon { font-size: 15px; }
 .tex-uninstall { color: var(--fg-dim); }
 .tex-uninstall:hover:not(:disabled), [role="alert"], .missing { color: var(--danger); }
+@container settings-content (max-width: 320px) {
+  .manage .version { padding-block: 12px; gap: 8px; }
+  .manage .detail { flex-basis: 100%; }
+  .manage .tex-uninstall { margin-left: auto; }
+}
 </style>

@@ -12,11 +12,11 @@ SetDatablockOptimize off
 Var verifyOnly
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
-VIProductVersion "1.3.9.0"
+VIProductVersion "1.3.10.0"
 VIAddVersionKey "ProductName" "CoreLatex"
-VIAddVersionKey "ProductVersion" "1.3.9"
+VIAddVersionKey "ProductVersion" "1.3.10"
 VIAddVersionKey "FileDescription" "CoreLatex Windows 安装程序"
-VIAddVersionKey "FileVersion" "1.3.9"
+VIAddVersionKey "FileVersion" "1.3.10"
 VIAddVersionKey "LegalCopyright" "CoreLatex"
 !define MUI_ICON ".cache\CoreLatex.ico"
 !define MUI_UNICON ".cache\CoreLatex.ico"
@@ -154,7 +154,7 @@ Section "CoreLatex"
   CreateShortcut "$SMPROGRAMS\CoreLatex.lnk" "$INSTDIR\CoreLatex.exe"
   CreateShortcut "$DESKTOP\CoreLatex.lnk" "$INSTDIR\CoreLatex.exe"
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "CoreLatex"
-  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.3.9"
+  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.3.10"
   WriteRegStr HKCU "${PROFILEKEY}" "DataLocation" "$ProfileDir"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\CoreLatex.exe"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"

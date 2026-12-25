@@ -280,9 +280,14 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .package-root { margin-top: 10px; }
 @container (max-width: 520px) {
   .package-heading h3, .package-form .el-input { flex-basis: 100%; }
-  .package-heading .el-select { flex: 1 1 140px; }
+  .package-heading .el-select { flex: 1 1 140px; min-width: 0; }
   .package-heading, .package-form { gap: 8px; }
-  .package-form .el-button { flex: 1; }
+  .package-form .el-button { flex: 1 0 auto; }
+  .package-groups section { padding-inline: 10px; }
   .el-pagination { justify-content: flex-start; }
+}
+@container (max-width: 280px) {
+  .package-heading .el-select, .package-heading .el-button { flex-basis: 100%; }
+  .package-form .el-button { padding-inline: 9px; }
 }
 </style>

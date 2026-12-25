@@ -32,11 +32,16 @@ watch(() => updates.viewing, viewing => { if (viewing) visible.value = false; })
 
 <style scoped>
 .update-notice {
-  position: fixed; right: 20px; bottom: 20px; z-index: 1500; max-width: calc(100vw - 40px);
-  display: flex; align-items: center; gap: 12px; padding: 14px 12px 14px 16px;
+  --notice-inset: clamp(10px, 3vw, 20px);
+  position: fixed; right: var(--notice-inset); bottom: var(--notice-inset); z-index: 1500;
+  max-width: min(380px, 100vw - 2 * var(--notice-inset));
+  max-height: calc(100dvh - 2 * var(--notice-inset)); overflow: auto;
+  display: flex; align-items: center; gap: clamp(8px, 2vw, 12px); padding: 14px 12px 14px 16px;
   border-radius: 14px; border: 1px solid var(--glass-edge); color: var(--fg);
   background: var(--glass-g2-bg); backdrop-filter: var(--glass-g2-filter); box-shadow: var(--shadow-md);
 }
+.update-notice > svg, button { flex: none; }
+.update-notice > div { min-width: 0; }
 strong { display: block; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 a { display: inline-block; margin-top: 5px; color: var(--accent-hover); font-size: 12px; }
 a:hover { text-decoration: underline; }

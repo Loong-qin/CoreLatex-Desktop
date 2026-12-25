@@ -1008,6 +1008,10 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
 
 <style scoped>
 .pdf-panel {
+  container: pdf-panel / size;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1157,6 +1161,7 @@ button.active {
 
 .pdf-scroll {
   flex: 1;
+  min-height: min(160px, 35cqh);
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -1250,6 +1255,24 @@ button.active {
 .placeholder { letter-spacing: .01em; }
 .page-wrap { box-shadow: 0 1px 3px rgba(20, 35, 27, 0.07), 0 8px 26px rgba(20, 35, 27, 0.10), 0 0 0 1px rgba(20, 35, 27, 0.05); }
 .highlight { background: color-mix(in srgb, var(--accent) 32%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+@container pdf-panel (max-width: 490px) {
+  .toolbar { padding-inline: 6px; }
+  .nav { width: 100%; justify-content: space-evenly; column-gap: 4px; }
+  .seg button { padding-inline: 6px; }
+  .issues-body { max-height: min(26cqh, 140px); }
+}
+@container pdf-panel (min-width: 250px) and (max-width: 450px) {
+  .nav { display: grid; grid-template-columns: max-content max-content; justify-items: center; }
+}
+@container pdf-panel (max-height: 420px) {
+  .toolbar { max-height: max(80px, 38cqh); overflow-y: auto; scrollbar-width: thin; }
+  .issues-body { max-height: 22cqh; }
+}
+@container pdf-panel (max-width: 460px) {
+  .toolbar > .flex:first-child { width: 100%; gap: 4px; }
+  .toolbar .build-result { flex: 1; }
+  .toolbar .icon { padding-inline: 4px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .engine, .page-input, .seg button, .issues-head, .issue, .ai-fix { transition: none; }
 }

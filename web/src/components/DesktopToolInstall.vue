@@ -29,9 +29,13 @@ const tex = useDesktopTexStore();
 .desktop-tool, button, .installed { display: flex; align-items: center; gap: 5px; font-size: 12px; }
 .desktop-tool { border-top: 1px solid var(--border); gap: 16px; padding: 16px 0; flex-wrap: wrap; }
 .tool-icon { padding: 10px; width: 38px; height: 38px; border-radius: 10px; font-size: 18px; color: var(--accent); background: var(--accent-soft); }
-.tool-detail { flex: 1 1 160px; min-width: 0; }
+.tool-detail { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
 strong { font-size: 13px; }
 p { color: var(--fg-dim); line-height: 1.7; margin: 5px 0 0; }
 .installed { color: var(--accent); }
 button { padding: 5px 9px; }
+@container settings-content (max-width: 360px) {
+  .desktop-tool { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; padding-block: 14px; }
+  .desktop-tool > :is(span, button) { grid-column: 2; justify-self: start; }
+}
 </style>

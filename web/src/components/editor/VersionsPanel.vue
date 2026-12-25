@@ -97,7 +97,7 @@
 <script setup>
 import UiIcon from '../UiIcon.vue';
 import DiffDialog from './DiffDialog.vue';
-import { ref, computed, watch, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onBeforeUnmount, onDeactivated } from 'vue';
 import { Camera, Refresh } from '@element-plus/icons-vue';
 import { api, timeAgo } from '../../api.js';
 import { desktopFiles } from '#editor-files';
@@ -280,6 +280,10 @@ watch([() => store.projectId, () => store.projectVersion], () => {
 }, { immediate: true });
 // 编译成功自动快照后刷新；已有版本内容不可变，可以保留其详情缓存。
 watch(() => store.versionsStamp, () => loadVersions());
+onDeactivated(() => {
+  snapshotOpen.value = false;
+  restoreTarget.value = null;
+});
 onBeforeUnmount(() => {
   active = false;
   resetView();
@@ -362,6 +366,11 @@ onBeforeUnmount(() => {
 .diff-del { background: var(--danger-soft); color: color-mix(in srgb, var(--danger) 82%, var(--fg)); }
 .diff-hunk { background: color-mix(in srgb, var(--accent-soft) 65%, transparent); }
 .diff-meta { color: var(--fg-muted); }
+@container (max-width: 360px) {
+  .versions-panel { padding: 8px; }
+  .v-line2 { flex-wrap: wrap; gap: 3px 7px; overflow-wrap: anywhere; }
+  .version-file { gap: 4px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .version-item, .version-summary, .v-chevron, .v-menu, .version-file, .file-view { transition: none; }
 }

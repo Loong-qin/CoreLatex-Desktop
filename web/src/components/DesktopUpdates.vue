@@ -157,6 +157,7 @@ strong { margin-left: 4px; font-weight: 600; color: var(--fg); }
 .status .el-icon, .problem .el-icon { flex: none; font-size: 16px; }
 .status.muted, h3 span { color: var(--fg-dim); }
 .available { padding: 22px 0 0; }
+.release-version { flex: 1 1 180px; min-width: 0; }
 progress { display: block; margin-top: 12px; width: 100%; height: 7px; accent-color: var(--accent); }
 .problem { margin-top: 15px; color: var(--danger); line-height: 1.7; font-size: 12px; }
 .problem span, .notes { user-select: text; }
@@ -168,9 +169,13 @@ footer { align-items: baseline; }
 a { flex: none; color: var(--accent-hover); font-size: 12px; font-weight: 550; }
 a:hover { text-decoration: underline; }
 @container (max-width: 440px) {
-  .version-summary { padding: 14px; gap: 10px; }
-  .version-summary svg { width: 40px; height: 40px; }
-  .status { flex-basis: 100%; }
-  .product { flex-basis: 120px; }
+  .version-summary { display: grid; grid-template-columns: 40px minmax(0, 1fr); padding: 14px; gap: 6px 12px; }
+  .version-summary > svg { width: 40px; height: 40px; }
+  .status { grid-column: 2; }
+  .available { padding-top: 16px; }
+  .release-notes, footer { margin-top: 16px; padding-top: 15px; }
+}
+@container (max-width: 320px) {
+  .available .el-button { width: 100%; }
 }
 </style>

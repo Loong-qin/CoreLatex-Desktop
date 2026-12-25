@@ -146,12 +146,6 @@ html.desktop .editor-page .agent-panel .composer {
 html.desktop .projects-page .usage-card :is(.token-dot, .ai-dot) { filter: grayscale(1); }
 html.desktop .settings-main :is(.provider-sidebar, .provider-model, .models-empty) { background: var(--glass-inset); }
 html.desktop .settings-main .provider-model:hover { background: var(--desk-hover); }
-html.desktop .settings-main .provider-toolbar {
-  background: var(--glass-g2-bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 10px 12px;
-}
 html.desktop .settings-page .settings-nav {
   border: 1px solid var(--glass-edge);
   padding: 7px;
