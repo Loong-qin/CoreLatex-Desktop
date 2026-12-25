@@ -75,6 +75,18 @@ test('bundled pdfLaTeX embeds T1/TS1 fonts, resolves citations and protects the 
   const preview = await previewCompileProject({ project, user });
   assert.ok(preview.ok, JSON.stringify(preview.errors));
   assert.ok(!preview.warnings.some(w => /undefined/i.test(w.message)));
+  // A staged deletion must be absent (not empty) in the compiler snapshot,
+  // while the project and its last successful build remain unchanged.
+  const obsolete = path.join(dir, 'obsolete.tex');
+  fs.writeFileSync(obsolete, 'original');
+  const deletionPreview = await previewCompileProject({ project, user, staged: [
+    { path: 'main.tex', before: source, after: source.replace('Test', '\\IfFileExists{obsolete.tex}{\\unexpectedfile}{Test}') },
+    { path: 'obsolete.tex', before: 'original', after: null },
+  ] });
+  assert.ok(deletionPreview.ok, JSON.stringify(deletionPreview.errors));
+  assert.equal(fs.readFileSync(obsolete, 'utf8'), 'original');
+  assert.equal(fs.readFileSync(path.join(dir, 'main.tex'), 'utf8'), source);
+  assert.equal(findBuild(project).jobId, good.jobId);
   fs.writeFileSync(path.join(dir, 'bad.png'), 'not a PNG');
   fs.writeFileSync(path.join(dir, 'main.tex'), source.replace('Test', '\\includegraphics{bad.png}'));
   const failed = await compileProject({ project, user });

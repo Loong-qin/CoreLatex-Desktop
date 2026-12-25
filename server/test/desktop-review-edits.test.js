@@ -224,12 +224,12 @@ test('an external save during staging survives and rolls back earlier files in t
 test('unapplied proposals and binary changes cannot become editable text reviews', () => {
   const edit = { ...line(1), editedText: 'draft' };
   const proposed = project([main], false);
-  const binary = project([{ path: 'main.tex', encoding: 'base64', before: 'QQ==', after: 'Qg==' }]);
+  const binary = project([{ path: 'main.tex', encoding: 'base64', before: 'QQ==', after: 'Qg==' }], false);
   for (const p of [proposed, binary]) {
     const snapshot = p.snapshot();
     assert.throws(() => p.hunk({ ...snapshot, ...edit }), { status: 409 });
     assert.throws(() => p.batch([{ ...snapshot, edits: [edit] }]), { status: p === binary ? 400 : 409 });
     assert.equal(p.status(), 'pending');
-    assert.equal(p.disk(), p === binary ? 'B' : main.before);
+    assert.equal(p.disk(), p === binary ? 'A' : main.before);
   }
 });
