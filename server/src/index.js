@@ -150,7 +150,9 @@ if (isMain) {
     server.close(error => {
       clearTimeout(closePeers);
       if (error) { console.error('[shutdown]', error.message); process.exitCode = 1; return; }
-      process.exit(0);
+      // On Windows an update check may still be closing its network handles.
+      // Let Node drain them before exiting. The desktop host bounds the wait.
+      if (!DESKTOP) process.exit(0);
     });
     server.closeIdleConnections?.();
   };
