@@ -1,19 +1,27 @@
 <script setup>
 import { computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue';
 import { fmtBytes } from '../../api.js';
-import { fileReviewKind, fileReviewLabel } from '../../lib/changesetUtils.js';
+import { fileReviewLabel, matchesProposal } from '../../lib/changesetUtils.js';
+import { changesProjectFile, readFileApproval } from '../../lib/reviewBatch.js';
 import { useProjectContext } from '../../lib/projectContext.js';
 import { useEditorStore } from '../../stores/editor.js';
 import { useUiStore } from '../../stores/ui.js';
+import ReviewRowActions from './ReviewRowActions.vue';
 
 const FilePreview = defineAsyncComponent(() => import('./FilePreview.vue'));
-const props = defineProps({ pending: { type: Array, required: true }, busy: Boolean });
+const props = defineProps({
+  pending: { type: Array, required: true }, groups: { type: Array, required: true }, busy: Boolean,
+  canApply: Boolean, canRevert: Boolean,
+});
+const emit = defineEmits(['resolve-all', 'open-text']);
 const store = useEditorStore();
 const ui = useUiStore();
 const context = useProjectContext();
 const mounted = ref(true);
 const active = computed(() => mounted.value && !!store.projectId && (context?.active.value ?? true));
 const items = computed(() => [...props.pending, ...store.recentDeletions]);
+const rows = computed(() => props.groups.flatMap(group =>
+  group.changesetIds.length ? [group, ...group.fileReviews] : group.fileReviews));
 const key = item => JSON.stringify([item.id, item.filePath, item.proposalRevision, item.kind, !!item.applied]);
 const selection = ref('');
 const listing = ref(false);
@@ -26,6 +34,7 @@ const checked = ref(false);
 const submitting = ref(false);
 const busy = computed(() => props.busy || submitting.value);
 const locked = computed(() => busy.value || store.editingLocked);
+const deleteCount = computed(() => props.pending.filter(item => item.kind === 'delete').length);
 const hasDraft = computed(() => store.reviewDrafts.has(selected.value?.filePath));
 const operation = computed(() => fileReviewLabel(selected.value?.kind));
 const snapshots = computed(() => {
@@ -62,10 +71,10 @@ function showQueue() {
   listing.value = true;
 }
 function showIncoming(item) {
-  if (item.kind === 'delete') showQueue();
+  if (rows.value.length > 1 || item.kind === 'delete') showQueue();
   else open(item);
 }
-defineExpose({ open, approveDeletion, submitting });
+defineExpose({ open, showQueue, decide, submitting });
 function close() {
   ++request;
   listing.value = false;
@@ -89,7 +98,7 @@ watch([items, active, () => store.editingLocked], () => {
   const incoming = props.pending.find(item => !seen.has(key(item)));
   if (!store.editingLocked) seen = new Set(props.pending.map(key));
   if (listing.value) {
-    if (!props.pending.length) close();
+    if (!rows.value.length) close();
     return;
   }
   if (selection.value && !selected.value) {
@@ -97,12 +106,6 @@ watch([items, active, () => store.editingLocked], () => {
     else close();
   } else if (incoming && !selection.value && !store.editingLocked) showIncoming(incoming);
 }, { immediate: true });
-
-function matchesProposal(item, diff) {
-  return fileReviewKind(diff) === item.kind && (diff.proposalRevision ?? 0) === item.proposalRevision
-    && (diff.applied == null || !!diff.applied === item.applied)
-    && (diff.filePath == null || diff.filePath === item.filePath);
-}
 
 async function loadPreview() {
   const seq = ++request;
@@ -137,19 +140,23 @@ async function loadPreview() {
 // 同一文件从待审转为已删除时清掉原文和勾选状态，不把确认动作带到下一个文件。
 watch([selection, () => selected.value?.deleted, () => store.projectId, () => store.projectVersion], loadPreview, { immediate: true });
 
-function approveDeletion(item, event) {
-  // A completed row can disappear under a double click. Never apply the
-  // second click to a different file that just moved into the same spot.
-  if (event?.detail > 1 || item.kind !== 'delete' || item.deleted || item.applied) return;
-  return decide('accept', item);
+function openRow(item) {
+  if (item.kind) return open(item);
+  close();
+  emit('open-text', item);
+}
+
+function resolveRow(action, item) {
+  if (item.kind) return decide(action, item);
+  emit('resolve-all', action, item);
 }
 
 async function decide(action, row = null) {
   const item = row || selected.value;
   if (!item || !active.value || locked.value || !!item.deleted !== (action === 'restore')) return;
   if (row) {
-    if (item.kind !== 'delete' || item.applied || !props.pending.some(p => key(p) === key(item))) return;
-    if (action === 'accept' && store.reviewDrafts.has(item.filePath)) return;
+    if (item.deleted || !props.pending.some(p => key(p) === key(item))) return;
+    if (changesProjectFile(action, item) && store.reviewDrafts.has(item.filePath)) return;
   } else if ((action === 'accept' || (action === 'revert' && item.applied)) && !confirmed.value) return;
   const { projectId, projectVersion } = store;
   const seq = ++decision;
@@ -159,18 +166,10 @@ async function decide(action, row = null) {
   checked.value = false;
   submitting.value = true;
   try {
-    if (row && action === 'accept') {
-      // Fetch only the bound proposal, never render or download an attachment
-      // for a quick approval. The server rechecks the original bytes at commit.
-      const [diff] = await store.loadProposalDiffs([id], filePath);
-      if (!current() || props.busy || store.editingLocked || store.reviewDrafts.has(filePath)) return;
-      if (!props.pending.some(p => key(p) === key(item)) || !matchesProposal(item, diff)
-          || diff.conflict || !diff.reviewedContentHash) {
-        ui.error(diff?.conflictReason || '文件或提案已变化，未执行删除。请查看详情。');
-        await store.loadPendingChangesets();
-        return;
-      }
-      hash = diff.reviewedContentHash;
+    if (row && changesProjectFile(action, item)) {
+      hash = await readFileApproval(store, item, current);
+      if (!hash || !current() || props.busy || store.editingLocked || store.reviewDrafts.has(filePath)) return;
+      if (!props.pending.some(p => key(p) === key(item))) return;
     }
     let result;
     if (action === 'restore') result = await store.restoreDeletedFile(id, filePath, proposalRevision);
@@ -206,29 +205,24 @@ async function decide(action, row = null) {
     <el-button text size="small" :disabled="busy" @click="open(store.recentDeletions[0])">查看并恢复</el-button>
   </div>
   <el-dialog class="editor-file-review" :model-value="active && (listing || !!selected)"
-    :title="listing ? (pending.every(p => p.kind === 'delete') ? '审核文件删除' : '审核文件变更') : selected?.deleted ? '恢复已删文件' : '审核文件' + operation"
+    :title="listing ? '合并更改' : selected?.deleted ? '恢复已删文件' : '审核文件' + operation"
     :width="listing ? '680px' : selected?.kind === 'replace' ? '1160px' : '940px'"
     align-center append-to-body destroy-on-close :close-on-click-modal="false"
-    :show-close="!submitting" :close-on-press-escape="!submitting" @update:model-value="!$event && close()">
+    :show-close="!busy" :close-on-press-escape="!busy" @update:model-value="!$event && close()">
     <div v-if="listing" class="file-review deletion-queue">
       <div class="queue-summary">
         <span>{{ store.project?.name || '当前项目' }}</span>
-        <strong>{{ pending.length }} 项待审核</strong>
+        <strong>{{ groups.length }} 个文件待审核</strong>
       </div>
-      <div v-for="item in pending" :key="key(item)" class="deletion-row" role="group" :aria-label="item.filePath">
+      <div v-for="item in rows" :key="key(item)" class="review-row" :class="item.kind ? 'deletion-row' : 'text-review-row'"
+        role="group" :aria-label="item.filePath">
         <div class="deletion-file">
           <bdi class="mono">{{ item.filePath }}</bdi>
-          <small class="muted">{{ item.applied ? '已' : '待' }}{{ fileReviewLabel(item.kind) }} · {{ fmtBytes(item.kind === 'add' ? item.afterBytes ?? 0 : item.beforeBytes ?? 0) }} · #{{ item.id }}</small>
-          <small v-if="store.reviewDrafts.has(item.filePath)" class="warning">请先处理手改草稿</small>
+          <small v-if="item.kind" class="muted">{{ item.applied ? '已' : '待' }}{{ fileReviewLabel(item.kind) }} · {{ fmtBytes(item.kind === 'add' ? item.afterBytes ?? 0 : item.beforeBytes ?? 0) }} · #{{ item.id }}</small>
+          <small v-else class="muted">{{ item.applied ? '已应用' : '待应用' }} · +{{ item.adds }} −{{ item.dels }}</small>
+          <small v-if="store.reviewDrafts.has(item.filePath)" class="warning">{{ item.kind || store.reviewDrafts.get(item.filePath).stale ? '请先处理手改草稿' : '含手改草稿' }}</small>
         </div>
-        <div class="row-actions">
-          <el-button size="small" text :disabled="busy" @click="open(item)">查看详情</el-button>
-          <template v-if="item.kind === 'delete'">
-            <el-button size="small" :disabled="locked" @click="decide('revert', item)">保留文件</el-button>
-            <el-button size="small" type="danger" plain :disabled="locked || store.reviewDrafts.has(item.filePath)"
-              @click="approveDeletion(item, $event)">批准删除</el-button>
-          </template>
-        </div>
+        <ReviewRowActions :item="item" :busy="busy" details @open="openRow" @resolve="resolveRow" />
       </div>
     </div>
     <div v-else-if="selected" class="file-review" :class="{ 'deletion-review': selected.kind === 'delete' }">
@@ -282,16 +276,24 @@ async function decide(action, row = null) {
     </div>
     <template #footer>
       <div v-if="listing" class="review-actions">
-        <span class="queue-note muted">{{ store.editingLocked ? '当前处于只读或审阅模式，无法操作。' : '未处理的文件会保留在「合并更改」中。' }}</span>
-        <el-button :disabled="submitting" @click="close">稍后处理</el-button>
+        <span class="queue-note muted">
+          <template v-if="store.editingLocked">当前处于只读或审阅模式，无法操作。</template>
+          <template v-else-if="deleteCount">全部应用将删除 {{ deleteCount }} 个文件<template v-if="deleteCount !== rows.length">，并应用其余修改</template></template>
+          <template v-else>共 {{ groups.length }} 个文件</template>
+        </span>
+        <el-button :disabled="busy" @click="close">稍后处理</el-button>
+        <el-button :disabled="!canRevert"
+          @click="emit('resolve-all', 'revert')">全部撤销</el-button>
+        <el-button :type="deleteCount ? 'danger' : 'primary'" :disabled="!canApply"
+          @click="emit('resolve-all', 'accept')">全部应用</el-button>
       </div>
       <div v-else-if="selected" class="review-actions">
-        <el-button v-if="selected.kind === 'delete' && pending.length" text class="back-list"
-          :disabled="submitting" @click="showQueue">返回列表</el-button>
+        <el-button v-if="rows.length && (selected.kind === 'delete' || rows.length > 1)" text class="back-list"
+          :disabled="busy" @click="showQueue">返回列表</el-button>
         <label v-if="selected.kind !== 'delete' && canConfirm" class="review-check">
           <input type="checkbox" v-model="checked" />我已核对文件路径和内容
         </label>
-        <el-button :disabled="submitting" @click="close">{{ pending.length ? '稍后处理' : '关闭' }}</el-button>
+        <el-button :disabled="busy" @click="close">{{ pending.length ? '稍后处理' : '关闭' }}</el-button>
         <el-button v-if="selected.deleted" type="primary" :disabled="locked" @click="decide('restore')">恢复文件</el-button>
         <template v-else>
           <el-button :disabled="locked || (selected.applied && (!checked || !canConfirm))"
@@ -346,14 +348,12 @@ async function decide(action, row = null) {
 .review-check { margin-right: auto; cursor: pointer; font-size: 13px; }
 .review-check input { accent-color: var(--accent); }
 .deletion-queue { display: block; padding-right: 6px; scrollbar-width: thin; overscroll-behavior: contain; }
-.queue-summary, .deletion-row, .row-actions { display: flex; align-items: center; gap: 8px; }
+.queue-summary, .review-row { display: flex; align-items: center; gap: 8px; }
 .queue-summary { justify-content: space-between; padding-bottom: 12px; font-size: 13px; }
 .queue-summary strong { flex: none; }
-.deletion-row { padding: 12px 2px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.review-row { padding: 12px 2px; border-top: 1px solid var(--border); flex-wrap: wrap; }
 .deletion-file { display: grid; min-width: 0; flex: 1 1 155px; gap: 5px; font-size: 14px; }
 .deletion-file bdi { white-space: pre-wrap; font-weight: 600; }
-.row-actions { margin-left: auto; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-.row-actions .el-button { margin-left: 0; height: 30px; padding-inline: 8px; }
 .queue-note, .review-actions .back-list { margin-right: auto; }
 .queue-note { font-size: 12px; text-align: left; flex: 1 1 130px; }
 @media (max-width: 720px) {
@@ -369,6 +369,7 @@ async function decide(action, row = null) {
   :global(.editor-file-review > .el-dialog__body) { padding-block: 8px; }
   :global(.editor-file-review > .el-dialog__footer) { padding-top: 8px; }
   .review-actions { gap: 6px; }
+  .queue-note { flex-basis: 100%; }
   .review-actions .el-button { padding-inline: 8px; }
   .review-check { flex-wrap: nowrap; text-align: left; }
 }

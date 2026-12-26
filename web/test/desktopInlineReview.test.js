@@ -88,7 +88,7 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
       setSnapshot(nextCurrent, nextBase);
       const changesets = snapshot.pending ? pending : [];
       const result = { ...snapshot, filePath, resolved: true };
-      return path === `${url}/review/resolve`
+      return path === `${url}/review/resolve-batch`
         ? { ok: true, results: [result], changesets } : { ...result, changesets };
     });
     click(label);
@@ -227,7 +227,7 @@ it('opens review from Visual mode and respects changes to the project read-only 
   expect(view.state.readOnly).toBe(true);
   expect(view.contentDOM.getAttribute('contenteditable')).toBe('false');
   expect(findButton('保留此修改').disabled).toBe(true);
-  expect(findButton('全部保留').disabled).toBe(true);
+  expect(findButton('全部应用').disabled).toBe(true);
   editor.readOnly = false;
   await nextTick();
   expect(view.state.readOnly).toBe(false);
@@ -281,7 +281,7 @@ it('retains a stale draft after a 409 and blocks edits and acceptance of the new
   });
   expect(editor.reviewDrafts.get(filePath)).toMatchObject({ stale: true, edits: { 0: 'draft\n' } });
   expect(findButton('保留此修改').disabled).toBe(true);
-  expect(findButton('全部保留').disabled).toBe(true);
+  expect(findButton('全部应用').disabled).toBe(true);
   expect(findButton('全部撤销').disabled).toBe(true);
   await replace('external', 'overwrite');
   expect(text()).toBe(latest);
@@ -329,8 +329,9 @@ it.each(['accept', 'revert'])('submits edits only when keeping all pending chang
   expect(post).not.toHaveBeenCalled();
   const accepted = action === 'accept';
   const expected = accepted ? text() : base;
-  const [path, body] = await decide(accepted ? '全部保留' : '全部撤销', expected);
-  expect(path).toBe(`${url}/review/resolve`);
+  const [path, body] = await decide(accepted ? '全部应用' : '全部撤销', expected);
+  expect(useUiStore(pinia).confirm).toHaveBeenCalledTimes(accepted ? 0 : 1);
+  expect(path).toBe(`${url}/review/resolve-batch`);
   expect(body).toMatchObject({ action, files: [{ filePath, revision: 7, current }] });
   if (accepted) {
     expect(body.files[0].reviewProof).toBe('proof-7');
