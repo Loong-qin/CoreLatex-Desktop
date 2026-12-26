@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { CircleCheck, Download, Refresh, TopRight, Warning } from '@element-plus/icons-vue';
 import { fmtBytes } from '../api.js';
 import { useDesktopUpdatesStore } from '../stores/desktopUpdates.js';
@@ -9,8 +9,7 @@ import BrandMark from './BrandMark.vue';
 const updates = useDesktopUpdatesStore();
 const ui = useUiStore();
 const info = computed(() => updates.info);
-const confirming = ref(false);
-const installError = ref('');
+let mounted = false;
 const releases = 'https://github.com/Loong-qin/CoreLatex-Desktop/releases';
 const releaseUrl = computed(() => {
   const url = info.value.releaseUrl;
@@ -23,6 +22,8 @@ const notes = computed(() => (info.value.notes || '')
 const percent = computed(() => info.value.total > 0
   ? Math.min(100, Math.floor(100 * info.value.received / info.value.total)) : null);
 const status = computed(() => {
+  if (updates.installing) return '正在准备安装更新…';
+  if (updates.pending === 'status') return '正在读取更新状态…';
   if (updates.pending === 'cancel') return '正在取消下载…';
   if (updates.pending === 'download') return '正在准备下载…';
   if (updates.downloading) return percent.value === 100 ? '正在校验安装包…' : '正在下载更新';
@@ -38,36 +39,23 @@ function formatReleaseDate(iso) {
     year: 'numeric', month: 'long', day: 'numeric',
   });
 }
-async function install() {
-  if (confirming.value || !updates.ready || updates.checking) return;
-  installError.value = '';
-  if (typeof window.chrome?.webview?.postMessage !== 'function') {
-    installError.value = '请在 CoreLatex 桌面应用内安装更新，或前往 GitHub 发布页手动下载。';
-    return;
-  }
-  const version = info.value.latestVersion;
-  confirming.value = true;
-  try {
+function install() {
+  return updates.install(async version => {
     const confirmed = await ui.confirm('CoreLatex 将保存文稿和设置，然后退出并启动安装程序。请先完成编译和 AI 任务。',
       '安装 CoreLatex ' + version + '？', { confirmText: '退出并安装', cancelText: '稍后再说' });
-    if (!confirmed || !updates.viewing) return;
-    if (!updates.ready || updates.checking || version !== info.value.latestVersion) {
-      installError.value = '更新状态已变化，请重新确认要安装的版本。';
-      return;
-    }
-    window.chrome.webview.postMessage('install-update');
-  } catch {
-    installError.value = '无法启动安装程序，请重试或前往 GitHub 发布页手动下载。';
-  } finally {
-    confirming.value = false;
-  }
+    return confirmed && mounted;
+  });
 }
 
 onMounted(() => {
+  mounted = true;
   updates.viewing = true;
   void updates.checkOnVisit();
 });
-onBeforeUnmount(() => { updates.viewing = false; });
+onBeforeUnmount(() => {
+  mounted = false;
+  updates.viewing = false;
+});
 </script>
 
 <template>
@@ -75,8 +63,8 @@ onBeforeUnmount(() => { updates.viewing = false; });
     <header>
       <h2 id="updates-heading">版本与管理</h2>
       <el-button :icon="Refresh" :loading="updates.checking"
-        :disabled="updates.downloading || !!updates.pending || confirming"
-        @click="installError = ''; updates.check()">
+        :disabled="updates.downloading || !!updates.pending"
+        @click="updates.check">
         {{ updates.checking ? '检查中' : updates.error ? '重新检查' : '检查更新' }}
       </el-button>
     </header>
@@ -97,7 +85,9 @@ onBeforeUnmount(() => { updates.viewing = false; });
       <div class="release-row">
         <div class="release-version">
           <h3>可安装版本 <strong>{{ info.latestVersion }}</strong></h3>
-          <p v-if="updates.downloading" class="transfer">
+          <p v-if="updates.installing">正在校验安装包并保存工作，请稍候。</p>
+          <p v-else-if="updates.pending === 'status'">正在确认安装包状态，请稍候。</p>
+          <p v-else-if="updates.downloading" class="transfer">
             <template v-if="percent != null">{{ percent }}% · </template>
             {{ fmtBytes(info.received || 0) }}<template v-if="info.total"> / {{ fmtBytes(info.total) }}</template>
           </p>
@@ -106,7 +96,8 @@ onBeforeUnmount(() => { updates.viewing = false; });
           <p v-else-if="info.total">安装包大小 {{ fmtBytes(info.total) }}</p>
         </div>
         <el-button v-if="updates.downloading" :loading="updates.pending === 'cancel'" @click="updates.cancel">取消下载</el-button>
-        <el-button v-else-if="updates.ready" type="primary" :disabled="updates.checking || confirming" @click="install">退出并安装</el-button>
+        <el-button v-else-if="updates.ready || updates.installing" type="primary" :loading="updates.installing"
+          :disabled="!!updates.pending" @click="install">退出并安装</el-button>
         <el-button v-else-if="!updates.cachedOnly" type="primary" :icon="Download" :loading="updates.pending === 'download'"
           :disabled="updates.checking || !!updates.pending" @click="updates.download">
           {{ updates.error ? '重试下载' : '下载更新' }}
@@ -115,12 +106,12 @@ onBeforeUnmount(() => { updates.viewing = false; });
       <progress v-if="updates.downloading" aria-label="更新下载进度"
         :max="info.total || 1" :value="info.total ? info.received || 0 : undefined" />
     </div>
-    <div v-if="installError || updates.error" class="problem" role="alert">
+    <div v-if="updates.error" class="problem" role="alert">
       <el-icon aria-hidden="true"><Warning /></el-icon>
-      <span>{{ installError || updates.error }}</span>
+      <span>{{ updates.error }}</span>
     </div>
 
-    <section v-if="info.notes || info.publishedAt" class="release-notes" aria-labelledby="notes-heading">
+    <section v-if="updates.available && (info.notes || info.publishedAt)" class="release-notes" aria-labelledby="notes-heading">
       <div class="release-row">
         <h3 id="notes-heading">发行说明 <span v-if="info.latestVersion">{{ info.latestVersion }}</span></h3>
         <time v-if="info.publishedAt" :datetime="info.publishedAt">{{ formatReleaseDate(info.publishedAt) }}</time>

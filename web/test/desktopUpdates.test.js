@@ -68,6 +68,20 @@ async function mount(component = DesktopUpdates) {
 }
 const button = text => [...root.querySelectorAll('button')].find(el => el.textContent.trim() === text);
 
+async function mountReadyUpdate() {
+  vi.useFakeTimers();
+  const host = new EventTarget();
+  host.postMessage = vi.fn();
+  vi.stubGlobal('chrome', { webview: host });
+  const confirm = vi.spyOn(useUiStore(pinia), 'confirm').mockResolvedValue(true);
+  post.mockResolvedValue(ready);
+  updates.start();
+  await mount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button('退出并安装')?.disabled).toBe(false);
+  return { confirm, host, reply: data => host.dispatchEvent(new MessageEvent('message', { data })) };
+}
+
 async function editAgentSettings() {
   await mount(App);
   await vi.waitFor(() => expect(root.querySelector('.update-notice a')).toBeTruthy());
@@ -198,6 +212,13 @@ it.each([null, '2026-12-01T00:10:20.000Z'])('shows only the publication date whe
   await vi.waitFor(() => expect(button('检查更新')?.disabled).toBe(false));
   expect(root.textContent).not.toMatch(/上次检查|暂无记录/);
   expect([...root.querySelectorAll('time')].map(time => time.dateTime)).toEqual([release.publishedAt]);
+});
+
+it('hides stale release notes and dates after the installed version catches up', async () => {
+  post.mockResolvedValue(current);
+  await mount();
+  await vi.waitFor(() => expect(root.textContent).toContain('已是最新版本'));
+  expect(root.querySelector('.release-notes, time')).toBeNull();
 });
 
 it('opens the version tab from the non-blocking notice and keeps the release notes inert', async () => {
@@ -345,6 +366,110 @@ it('requires WebView and explicit confirmation for the same ready version before
   button('退出并安装').click();
   await vi.waitFor(() => expect(postMessage.mock.calls).toEqual([['install-update']]));
 });
+
+it('serializes confirmation and waits for the acknowledged host across tab changes and automatic checks', async () => {
+  const { confirm, host, reply } = await mountReadyUpdate();
+  const answer = Promise.withResolvers();
+  confirm.mockReturnValueOnce(answer.promise);
+  button('退出并安装').click();
+  button('退出并安装').click();
+  window.dispatchEvent(new Event('online'));
+  await nextTick();
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(button('检查更新').disabled).toBe(true);
+  expect(button('退出并安装').disabled).toBe(true);
+  answer.resolve(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.postMessage.mock.calls).toEqual([['install-update']]);
+  reply('install-update-started');
+  reply('busy');
+  await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000);
+  app.unmount();
+  await mount();
+  expect(root.textContent).toContain('正在准备安装更新');
+  expect(button('退出并安装').disabled).toBe(true);
+  expect(button('检查更新').disabled).toBe(true);
+  window.dispatchEvent(new Event('online'));
+  await Promise.all([updates.check(), updates.download(), updates.install(confirm)]);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(updates.ready).toBe(false);
+
+  const status = Promise.withResolvers();
+  get.mockReturnValueOnce(status.promise);
+  reply('install-update-cancelled');
+  reply('install-update-cancelled');
+  window.dispatchEvent(new Event('online'));
+  await nextTick();
+  expect(updates.installing).toBe(false);
+  expect(button('检查更新').disabled).toBe(true);
+  expect(button('退出并安装')).toBeUndefined();
+  status.resolve(ready);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(button('退出并安装').disabled).toBe(false);
+  button('退出并安装').click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.postMessage).toHaveBeenCalledTimes(2);
+  updates.stop();
+  reply('install-update-cancelled');
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
+it('does not install from a confirmation belonging to a closed settings tab', async () => {
+  const { confirm, host } = await mountReadyUpdate();
+  const answer = Promise.withResolvers();
+  confirm.mockReturnValueOnce(answer.promise);
+  button('退出并安装').click();
+  app.unmount();
+  await mount();
+  answer.resolve(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.postMessage).not.toHaveBeenCalled();
+  expect(button('退出并安装').disabled).toBe(false);
+});
+
+it('replaces a rejected installer with the local verification error and allows a fresh download', async () => {
+  const { host, reply } = await mountReadyUpdate();
+  get.mockResolvedValueOnce({ ...release, state: 'error', error: '安装包已更改，请重新下载。' });
+  host.postMessage.mockImplementationOnce(() => reply('install-update-cancelled'));
+  button('退出并安装').click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(root.querySelector('[role="alert"]').textContent).toContain('请重新下载');
+  expect(button('退出并安装')).toBeUndefined();
+  expect(get).toHaveBeenCalledTimes(2);
+  post.mockResolvedValueOnce(transfer);
+  button('重试下载').click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(root.querySelector('progress').value).toBe(33);
+  expect(post.mock.calls.map(([path]) => path)).toEqual([endpoint + '/check', endpoint + '/download']);
+});
+
+it('recovers from a failed bridge and expires only an unacknowledged request without trusting stale readiness', async () => {
+  const { host } = await mountReadyUpdate();
+  host.postMessage.mockImplementationOnce(() => { throw new Error('bridge unavailable'); });
+  button('退出并安装').click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(root.querySelector('[role="alert"]').textContent).toContain('无法启动安装程序');
+  expect(button('退出并安装').disabled).toBe(false);
+  button('退出并安装').click();
+  await vi.advanceTimersByTimeAsync(119_999);
+  expect(updates.installing).toBe(true);
+  expect(get).toHaveBeenCalledTimes(1);
+  get.mockRejectedValueOnce(new Error('读取失败'));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(updates.installing).toBe(false);
+  expect(button('退出并安装')).toBeUndefined();
+  expect(button('重新检查').disabled).toBe(false);
+  button('重新检查').click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button('退出并安装').disabled).toBe(false);
+});
+
 it('retries a transient failed startup check while the settings page stays closed', async () => {
   vi.useFakeTimers();
   get.mockResolvedValueOnce({ ...release, state: 'idle', available: false, latestVersion: null });

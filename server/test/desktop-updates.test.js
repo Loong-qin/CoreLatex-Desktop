@@ -21,6 +21,13 @@ function setup(t, opts) {
   const config = { root, currentVersion: '1.3.4', query: async () => release(), ...opts };
   return { config, update: createUpdater(config), target: path.join(root, 'updates', filename) };
 }
+async function readyInstaller(t) {
+  const query = t.mock.fn(async () => release());
+  const { update, target } = setup(t, { query });
+  fs.writeFileSync(target, bytes);
+  assert.equal((await update.check()).state, 'ready');
+  return { update, target, query };
+}
 async function finish(update) {
   for (let i = 0; i < 300 && update.busy(); i++) await delay(10);
   assert.equal(update.busy(), false);
@@ -232,6 +239,131 @@ test('download on request only, revalidate on restart and reject replacement bef
   await assert.rejects(restart.installerHash());
   assert.equal(restart.status().state, 'error');
   assert.equal(restart.status().available, true);
+});
+test('a burst of checks cannot replace the ready target while the host is verifying it', async t => {
+  const { update, query } = await readyInstaller(t);
+  const reads = t.mock.method(fs, 'createReadStream');
+  const first = update.installerHash();
+  const second = update.installerHash();
+  const busy = update.busy();
+  const checks = Array.from({ length: 10 }, () => update.check());
+  const [hash, again, results] = await Promise.all([first, second, Promise.all(checks)]);
+  assert.equal(hash, sha256);
+  assert.equal(again, sha256);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.ok(results.every(result => result.state === 'ready'));
+  assert.equal(query.mock.callCount(), 1);
+  assert.equal(busy, true);
+  assert.equal(update.busy(), false);
+  assert.equal((await update.check()).state, 'ready');
+  assert.equal(query.mock.callCount(), 2);
+});
+test('installation waits for an earlier refresh of the same installer and checks the file again', async t => {
+  const { update, query } = await readyInstaller(t);
+  const refresh = Promise.withResolvers();
+  const reads = t.mock.method(fs, 'createReadStream');
+  query.mock.mockImplementationOnce(() => refresh.promise);
+  const checking = update.check();
+  const installing = update.installerHash();
+  const checkingAgain = update.check();
+  assert.throws(update.start, { status: 409 });
+  const data = release();
+  data.notes = ['New release notes'];
+  data.installer.sha256 = sha256.toUpperCase();
+  refresh.resolve(data);
+  const [info, hash, again] = await Promise.all([checking, installing, checkingAgain]);
+  assert.equal(hash, sha256);
+  assert.equal(info.state, 'ready');
+  assert.equal(info.notes, '• New release notes');
+  assert.deepEqual(again, info);
+  assert.equal(query.mock.callCount(), 2);
+  assert.equal(reads.mock.callCount(), 2);
+  assert.equal(update.busy(), false);
+});
+test('a refresh cannot authorize an install that was not ready before it or is no longer offered', async t => {
+  const query = t.mock.fn(async () => release());
+  const { update, target } = setup(t, { query });
+  assert.equal((await update.check()).state, 'available');
+  fs.writeFileSync(target, bytes);
+  const found = update.check();
+  await assert.rejects(update.installerHash(), { status: 409 });
+  assert.equal((await found).state, 'ready');
+  query.mock.mockImplementationOnce(async () => release('1.3.4'));
+  const withdrawn = update.check();
+  await assert.rejects(update.installerHash(), { status: 409 });
+  assert.equal((await withdrawn).state, 'current');
+  assert.equal(update.status().available, false);
+  assert.equal(fs.existsSync(target), false);
+});
+test('a pending install cannot switch to a newly verified version or a replacement with the same version', async t => {
+  for (const sameVersion of [false, true]) {
+    const { update, query, target } = await readyInstaller(t);
+    const data = release(sameVersion ? '1.3.10' : '1.3.11');
+    query.mock.mockImplementationOnce(async () => data);
+    const checking = update.check();
+    const rejected = assert.rejects(update.installerHash(), { status: 409 });
+    if (sameVersion) {
+      const replacement = Buffer.alloc(bytes.length, 1);
+      data.installer.sha256 = createHash('sha256').update(replacement).digest('hex');
+      fs.writeFileSync(target, replacement);
+    }
+    const info = await checking;
+    await rejected;
+    assert.equal(info.state, 'ready');
+    assert.equal(info.latestVersion, data.version);
+    assert.equal(update.busy(), false);
+    assert.equal(await update.installerHash(), data.installer.sha256);
+  }
+});
+test('a failed refresh cannot keep an obsolete install or download authorization', async t => {
+  for (const failed of [async () => { throw new Error('offline'); }, async () => ({ ...release(), installer: null })]) {
+    const { update, query } = await readyInstaller(t);
+    query.mock.mockImplementationOnce(failed);
+    const checking = update.check();
+    const rejected = assert.rejects(update.installerHash(), { status: 409 });
+    const info = await checking;
+    await rejected;
+    assert.equal(info.state, 'error');
+    assert.ok(info.error);
+    assert.equal(info.total, 0);
+    assert.equal(info.available, true);
+    assert.throws(update.start, { status: 409 });
+    await assert.rejects(update.installerHash(), { status: 409 });
+    assert.equal((await update.check()).state, 'ready');
+    assert.equal(await update.installerHash(), sha256);
+  }
+});
+test('missing and unreadable installers invalidate ready state and allow a retry', async t => {
+  for (const missing of [true, false]) {
+    const { update, target } = await readyInstaller(t);
+    if (missing) fs.unlinkSync(target);
+    else t.mock.method(fs, 'createReadStream', () => { throw new Error('read failed'); }, { times: 1 });
+    await assert.rejects(update.installerHash(), { status: 409 });
+    assert.equal(update.busy(), false);
+    assert.equal(update.status().state, 'error');
+    assert.equal(update.status().received, 0);
+    assert.ok(update.status().error);
+    t.mock.method(globalThis, 'fetch', async () => new Response(bytes));
+    assert.equal(update.start().state, 'downloading');
+    assert.equal((await finish(update)).state, 'ready');
+    assert.equal(await update.installerHash(), sha256);
+  }
+});
+test('checks and duplicate downloads do not interrupt a transfer or authorize a partial file', async t => {
+  const query = t.mock.fn(async () => release());
+  const { update } = setup(t, { query });
+  const response = Promise.withResolvers();
+  const fetch = t.mock.method(globalThis, 'fetch', () => response.promise);
+  await update.check();
+  assert.equal(update.start().state, 'downloading');
+  assert.equal(update.start().state, 'downloading');
+  assert.equal((await update.check()).state, 'downloading');
+  await assert.rejects(update.installerHash(), { status: 409 });
+  response.resolve(new Response(bytes));
+  assert.equal((await finish(update)).state, 'ready');
+  assert.equal(query.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(await update.installerHash(), sha256);
 });
 test('reject corrupt assets, clean partial data, allow retry and cancellation', async t => {
   const { update, target } = setup(t);

@@ -6,6 +6,7 @@ export const updateSettings = { name: 'settings', query: { tab: 'updates' } };
 const endpoint = '/api/desktop/updates';
 const checkInterval = 6 * 60 * 60 * 1000;
 const visitCacheDuration = 5 * 60 * 1000;
+const installAckTimeout = 120_000;
 const validStates = ['idle', 'checking', 'current', 'available', 'downloading', 'ready', 'error'];
 
 // The desktop service persists the last known release and the installer. Keep
@@ -19,13 +20,14 @@ export const useDesktopUpdatesStore = defineStore('desktop-updates', () => {
     && info.value.latestVersion !== info.value.currentVersion);
   const checking = computed(() => pending.value === 'check' || info.value.state === 'checking');
   const downloading = computed(() => info.value.state === 'downloading');
-  const ready = computed(() => available.value && info.value.state === 'ready');
+  const installing = computed(() => pending.value === 'install');
+  const ready = computed(() => !installing.value && available.value && info.value.state === 'ready');
   // On an offline restart the service has a version number, but still needs
   // the release metadata before it can accept a download.
   const cachedOnly = computed(() => available.value && !info.value.total
     && ['idle', 'checking', 'error'].includes(info.value.state));
   const error = computed(() => requestError.value || info.value.error || '');
-  let poll, interval, active, command, retry;
+  let poll, interval, active, command, retry, installHost, installTimeout;
   let freshUntil = 0;
   let failures = 0;
   let stopped = false;
@@ -68,7 +70,7 @@ export const useDesktopUpdatesStore = defineStore('desktop-updates', () => {
   }
 
   function run(action) {
-    if (stopped || command) return command;
+    if (stopped || pending.value) return command;
     pending.value = action;
     requestError.value = '';
     command = (async () => {
@@ -101,6 +103,60 @@ export const useDesktopUpdatesStore = defineStore('desktop-updates', () => {
     if (downloading.value) return run('cancel');
   }
 
+  function stopWaitingForHost() {
+    clearTimeout(installTimeout);
+    installHost?.removeEventListener?.('message', onInstallMessage);
+    installHost = null;
+  }
+  async function resumeAfterInstall() {
+    if (stopped || !installing.value) return;
+    stopWaitingForHost();
+    pending.value = 'status';
+    // Verification may have invalidated the file. Keep the version badge,
+    // but don't offer the old installer if reading local status fails.
+    info.value = { ...info.value, state: 'idle', received: 0, total: 0, error: '' };
+    await request();
+    pending.value = '';
+  }
+  function onInstallMessage({ data }) {
+    if (data === 'install-update-started') clearTimeout(installTimeout);
+    if (data === 'install-update-cancelled') void resumeAfterInstall();
+  }
+  async function install(confirm) {
+    if (stopped || pending.value || !ready.value) return;
+    const host = window.chrome?.webview;
+    if (typeof host?.postMessage !== 'function') {
+      requestError.value = '请在 CoreLatex 桌面应用内安装更新，或前往 GitHub 发布页手动下载。';
+      return;
+    }
+    const release = info.value;
+    const version = release.latestVersion;
+    pending.value = 'confirm';
+    requestError.value = '';
+    try {
+      if (!await confirm(version) || stopped) return;
+      if (!ready.value || info.value !== release || info.value.latestVersion !== version) {
+        requestError.value = '更新状态已变化，请重新确认要安装的版本。';
+        return;
+      }
+      pending.value = 'install';
+      clearTimeout(retry);
+      clearTimeout(poll);
+      installHost = host;
+      host.addEventListener?.('message', onInstallMessage);
+      // Older hosts don't acknowledge the intent. Once acknowledged, only
+      // the host can release the lock, even during a long save or warning.
+      installTimeout = setTimeout(resumeAfterInstall, installAckTimeout);
+      host.postMessage('install-update');
+    } catch {
+      stopWaitingForHost();
+      pending.value = '';
+      requestError.value = '无法启动安装程序，请重试或前往 GitHub 发布页手动下载。';
+    } finally {
+      if (pending.value === 'confirm') pending.value = '';
+    }
+  }
+
   function start() {
     if (interval != null) return;
     stopped = false;
@@ -115,9 +171,12 @@ export const useDesktopUpdatesStore = defineStore('desktop-updates', () => {
     interval = null;
     clearTimeout(poll);
     clearTimeout(retry);
+    stopWaitingForHost();
+    if (installing.value) pending.value = '';
     active?.abort();
     active = null;
   }
   onScopeDispose(stop);
-  return { info, available, cachedOnly, checking, downloading, ready, pending, error, viewing, start, stop, check, checkOnVisit, download, cancel };
+  return { info, available, cachedOnly, checking, downloading, ready, installing, pending, error, viewing,
+    start, stop, check, checkOnVisit, download, cancel, install };
 });

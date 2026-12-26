@@ -34,7 +34,7 @@ onDeactivated(() => { visible.value = false; });
       <el-icon aria-hidden="true"><Warning /></el-icon>查看错误
     </button>
     <el-popover v-model:visible="visible" trigger="click" placement="bottom-end" :show-arrow="false"
-      :persistent="false" :width="338" :hide-after="0" :offset="7">
+      :persistent="false" width="min(338px, calc(100vw - 20px))" :hide-after="0" :offset="7">
       <template #reference>
         <button class="desktop-compile-picker" type="button" :aria-expanded="visible" aria-haspopup="dialog"
           :title="problem || '切换项目编译器、下载或切换 TeX Live 版本'">
@@ -78,8 +78,7 @@ button { height: 32px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
 .popover-content { max-height: min(68vh, 490px); overflow-y: auto; padding: 3px; }
 @media (max-width: 950px) { .picker-label { display: none; } }
 @media (max-width: 760px) { .runtime-name { display: none; } }
-@media (max-width: 570px) {
-  .show-error { display: none; }
+@media (max-width: 600px) {
   .compile-bar { gap: 3px; }
   button { padding-inline: 5px; }
 }

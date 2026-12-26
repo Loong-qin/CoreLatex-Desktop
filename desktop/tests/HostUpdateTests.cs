@@ -52,7 +52,7 @@ internal static class HostUpdateTests {
         }
     }
 
-    static void Main() {
+    internal static void Run() {
         profile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "更新 测试-" + Guid.NewGuid().ToString("N"));
         var updates = Directory.CreateDirectory(Path.Combine(profile, "data", "updates"));
         file = Path.Combine(updates.FullName, "CoreLatex-Setup-x64.exe");
@@ -71,6 +71,7 @@ internal static class HostUpdateTests {
             Reject(() => Prepare(hash, "application/json"), "unexpected content type");
             Reject(() => Prepare(hash, "text/plain", "302 Found"), "redirect");
             Reject(() => Prepare(hash, "text/plain", "403 Forbidden"), "failed response");
+            Reject(() => Prepare(hash, "text/plain", "409 Conflict"), "installer no longer ready");
             using (var update = Prepare(hash.ToLowerInvariant())) {
                 var start = update.StartInfo();
                 Require(start.FileName == file && start.Arguments == "" && !start.UseShellExecute &&

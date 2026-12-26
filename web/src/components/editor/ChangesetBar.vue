@@ -19,7 +19,8 @@ const store = useEditorStore();
 const ui = useUiStore();
 
 const busy = ref(false);
-const operationBusy = computed(() => busy.value || !!store.reviewBusy || !!store.diffReview?.busy);
+const otherBusy = computed(() => busy.value || !!store.reviewBusy || !!store.diffReview?.busy);
+const operationBusy = computed(() => otherBusy.value || !!fileReview.value?.submitting);
 
 // 按文件聚合所有未确认变更集的修改（同文件多轮修改合并为一个审阅条目）
 const fileGroups = computed(() => groupPendingChangesetFiles(store.pendingChangesets));
@@ -340,7 +341,12 @@ watch(() => store.proposalReviewRequest, async (req) => {
       <el-button v-if="!g.binary && g.appliedIds.length && !reviewingFile(g)" size="small" :disabled="operationBusy" @click="openDiff(g)">{{ g.proposalIds.length ? '审查已应用' : '审查' }}</el-button>
       <el-button v-if="!g.binary && g.proposalIds.length" size="small" type="primary" plain :disabled="operationBusy" @click="applyForInlineReview(g)">逐条审查</el-button>
       <el-button v-if="g.proposalIds.length" size="small" :disabled="operationBusy" @click="openProposals(g)">审查提案</el-button>
-      <el-button v-if="g.fileReviews.length" size="small" :type="g.fileReviews[0].kind === 'delete' ? 'danger' : 'primary'" plain :disabled="operationBusy" @click="fileReview.open(g.fileReviews[0])">审核{{ g.fileReviews.length > 1 ? '文件' : fileReviewLabel(g.fileReviews[0].kind) }}</el-button>
+      <span v-if="g.fileReviews.length === 1 && g.fileReviews[0].kind === 'delete'" class="deletion-actions">
+        <el-button size="small" :disabled="operationBusy" @click="fileReview.open(g.fileReviews[0])">查看详情</el-button>
+        <el-button size="small" type="danger" plain :disabled="operationBusy || store.editingLocked || store.reviewDrafts.has(g.filePath)"
+          :aria-label="'批准删除 ' + g.filePath" @click="fileReview.approveDeletion(g.fileReviews[0], $event)">批准删除</el-button>
+      </span>
+      <el-button v-else-if="g.fileReviews.length" size="small" type="primary" plain :disabled="operationBusy" @click="fileReview.open(g.fileReviews[0])">审核{{ g.fileReviews.length > 1 ? '文件' : fileReviewLabel(g.fileReviews[0].kind) }}</el-button>
     </div>
     </div>
   </div>
@@ -367,7 +373,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
     </section>
     <template #footer><el-button @click="closeProposals">关闭</el-button></template>
   </DiffDialog>
-  <FileReview ref="fileReview" :pending="fileReviews" :busy="operationBusy" />
+  <FileReview ref="fileReview" :pending="fileReviews" :busy="otherBusy" />
 </template>
 
 <style scoped>
@@ -462,6 +468,9 @@ watch(() => store.proposalReviewRequest, async (req) => {
   border-radius: 6px;
   font-size: 12px;
 }
+.cs-file:has(.deletion-actions) { row-gap: 6px; }
+.cs-file:has(.deletion-actions) .file-path { white-space: pre-wrap; overflow-wrap: anywhere; }
+.deletion-actions { display: inline-flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
 .cs-file:hover {
   background: var(--bg-hover);
 }

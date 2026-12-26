@@ -22,10 +22,11 @@ internal sealed class Host : Form {
     private Process service;
     private IntPtr job;
     private string origin, capability;
-    private bool closing, finished;
+    private bool closing, closingForUpdate;
+    private volatile bool finished;
     private TaskCompletionSource<string> flush;
     private string flushId;
-    private DesktopUpdate pendingUpdate;
+    private UpdateHandoff pendingUpdate;
     private readonly string portFile = Path.Combine(Profile, "port");
     private readonly StringBuilder startupErrors = new StringBuilder();
 
@@ -45,7 +46,12 @@ internal sealed class Host : Form {
             if (args.Length == 0) MessageBox.Show(e.Message, "CoreLatex", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 2;
         }
-        DesktopUpdate update;
+        if (args.Length == 2 && args[0] == "--apply-update")
+            return UpdateHandoff.Run(Profile, args[1]);
+        // A second instance with a blocking dialog would pin CoreLatex.exe
+        // precisely when the installer needs to replace it.
+        if (UpdateHandoff.InProgress()) return 1;
+        UpdateHandoff update;
         bool first;
         using (var instance = new Mutex(true, @"Local\CoreLatex.Desktop", out first)) {
             if (!first) {
@@ -63,12 +69,13 @@ internal sealed class Host : Form {
             }
             instance.ReleaseMutex();
         }
-        // Setup checks for the existence of the mutex. Close its handle and
-        // finish shutting down the local service before starting setup.
+        // The helper already holds its own verified file handle. Only authorize
+        // setup after a clean shutdown, and let it wait for this process to exit.
         if (update != null) using (update) {
-            try { update.Start(); }
+            try { update.Commit(); }
             catch (Exception e) {
-                MessageBox.Show("无法启动更新安装程序。请重新打开 CoreLatex 后重试。\n" + e.Message,
+                UpdateHandoff.Log(Profile, "commit", e);
+                MessageBox.Show("无法交接更新。请重新打开 CoreLatex 后重试。\n" + e.Message,
                     "CoreLatex", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
@@ -170,9 +177,18 @@ internal sealed class Host : Form {
         // WebView2 stores preferences per origin. A busy port only changes
         // this session's origin, so retry the saved port on the next launch.
         if (preferredPort == 0) File.WriteAllText(portFile, port.ToString());
-        service.SynchronizingObject = this;
+        // Leave stdout/stderr on the reader threads. Process.SynchronizingObject
+        // would synchronously Invoke the form even for EOF during FormClosed.
         service.Exited += (s,e) => {
-            if (!closing && !finished) Fail("本地服务意外退出。请重新打开 CoreLatex。");
+            // Normal shutdown sets this before closing the backend's stdin.
+            // Don't even try to post to a window whose handle is being torn down.
+            if (finished) return;
+            try {
+                BeginInvoke(new Action(() => {
+                    if (!closing && !finished && !Disposing && !IsDisposed)
+                        Fail("本地服务意外退出。请重新打开 CoreLatex。");
+                }));
+            } catch (InvalidOperationException) { /* The window has already closed. */ }
         };
         service.EnableRaisingEvents = true;
     }
@@ -219,8 +235,9 @@ internal sealed class Host : Form {
         web.WebMessageReceived += (s,e) => {
             if (!Local(e.Source) || finished) return;
             var msg = e.WebMessageAsJson;
-            if (msg == "\"install-update\"" && !closing && !loading.Visible) {
-                BeginInvoke(new Action(() => RequestClose(true)));
+            if (msg == "\"install-update\"") {
+                if (!closing && !loading.Visible) RequestClose(true);
+                else if (!closingForUpdate) NotifyUpdate("cancelled");
                 return;
             }
             if (flush == null) return;
@@ -236,6 +253,7 @@ internal sealed class Host : Form {
     }
 
     private void BeforeClose(object sender, FormClosingEventArgs e) {
+        if (closing && !finished) { e.Cancel = true; return; }
         if (finished || origin == null || view.CoreWebView2 == null || loading.Visible) return;
         e.Cancel = true;
         RequestClose(false);
@@ -268,14 +286,26 @@ internal sealed class Host : Form {
         return "unsaved";
     }
 
+    private void NotifyUpdate(string status) {
+        try { view.CoreWebView2.PostWebMessageAsString("install-update-" + status); }
+        catch (Exception e) { UpdateHandoff.Log(Profile, "notify", e); }
+    }
+
     private async void RequestClose(bool updating) {
         if (closing || finished || IsDisposed) return;
         closing = true;
+        closingForUpdate = updating;
         view.Enabled = false;
         UseWaitCursor = updating;
-        DesktopUpdate candidate = null;
+        if (updating) NotifyUpdate("started");
+        UpdateHandoff candidate = null;
         try {
-            if (updating) candidate = await Task.Run(() => DesktopUpdate.Prepare(Profile, origin, capability));
+            if (updating) {
+                // Reserve the close synchronously, then leave the WebView event
+                // before showing any modal UI or starting the save handshake.
+                await Task.Yield();
+                candidate = await Task.Run(() => UpdateHandoff.Prepare(Profile, origin, capability));
+            }
             string result = await CheckForClose();
             if (result != "saved") {
                 if (updating) {
@@ -289,20 +319,26 @@ internal sealed class Host : Form {
                     result == "busy" ? "编译、安装或 AI 任务仍在进行。退出将中断任务，确定退出吗？" : "未能确认文稿和设置已保存。退出可能丢失修改，仍要退出吗？",
                     Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
+            if (updating) await Task.Run(() => candidate.Arm());
             pendingUpdate = candidate;
-            candidate = null;
             finished = true;
             BeginInvoke(new Action(Close));
+            candidate = null;
         } catch (Exception ex) {
-            if (!IsDisposed) MessageBox.Show(this, "无法安装更新，请重新检查更新并下载。\n" + ex.Message,
+            finished = false;
+            pendingUpdate = null;
+            if (updating) UpdateHandoff.Log(Profile, "prepare", ex);
+            if (!IsDisposed) MessageBox.Show(this, (updating ? "尚未启动更新。\n" : "无法退出应用。\n") + ex.Message,
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         } finally {
             if (candidate != null) candidate.Dispose();
             if (!finished && !IsDisposed) {
                 closing = false;
+                closingForUpdate = false;
                 UseWaitCursor = false;
                 view.Enabled = true;
                 view.Focus();
+                if (updating) NotifyUpdate("cancelled");
                 if (service.HasExited) Fail("本地服务意外退出。请重新打开 CoreLatex。");
             }
         }
@@ -310,19 +346,23 @@ internal sealed class Host : Form {
 
     private void StopBackend() {
         finished = true;
+        bool clean = false;
         try {
             if (service != null && !service.HasExited) {
                 service.StandardInput.Close();
-                service.WaitForExit(2500);
+                clean = service.WaitForExit(pendingUpdate == null ? 2500 : 15000) && service.ExitCode == 0;
             }
-        } catch (Exception) { /* Closing the owned job also handles a broken pipe. */ }
+        } catch (Exception e) {
+            if (pendingUpdate != null) UpdateHandoff.Log(Profile, "backend-close", e);
+        }
         finally {
             if (job != IntPtr.Zero) CloseHandle(job);
-            if (pendingUpdate != null && !service.WaitForExit(5000)) {
+            if (pendingUpdate != null && !clean) {
                 pendingUpdate.Dispose();
                 pendingUpdate = null;
                 Environment.ExitCode = 1;
-                MessageBox.Show("本地服务未能及时退出，尚未启动更新。请重新打开 CoreLatex 后重试。",
+                UpdateHandoff.Log(Profile, "backend-shutdown", new IOException("unclean exit"));
+                MessageBox.Show("本地服务未能正常退出，已取消更新。请重新打开 CoreLatex 后重试。",
                     "CoreLatex", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             if (service != null) service.Dispose();
@@ -352,7 +392,8 @@ internal sealed class Host : Form {
 // and the authenticated service endpoint belong to the native host.
 internal sealed class DesktopUpdate : IDisposable {
     private readonly FileStream installer;
-    private DesktopUpdate(FileStream file) { installer = file; }
+    internal readonly string Hash;
+    private DesktopUpdate(FileStream file, string hash) { installer = file; Hash = hash; }
 
     private static string ExpectedHash(string origin, string capability) {
         Uri local;
@@ -396,7 +437,20 @@ internal sealed class DesktopUpdate : IDisposable {
     }
 
     internal static DesktopUpdate Prepare(string profile, string origin, string capability) {
-        var expected = ExpectedHash(origin, capability);
+        string expected;
+        try { expected = ExpectedHash(origin, capability); }
+        catch (WebException e) {
+            var response = e.Response as HttpWebResponse;
+            using (response) {
+                if (response != null && response.StatusCode == HttpStatusCode.Conflict)
+                    throw new IOException("安装包或更新状态已变化。请检查更新状态后重试。", e);
+            }
+            throw;
+        }
+        return OpenVerified(profile, expected);
+    }
+
+    internal static DesktopUpdate OpenVerified(string profile, string expected) {
         var file = Path.Combine(profile, "data", "updates", "CoreLatex-Setup-x64.exe");
         CheckPath(file);
         // Deny writes and replacement from verification through CreateProcess.
@@ -408,7 +462,7 @@ internal sealed class DesktopUpdate : IDisposable {
                 if (input.Length == 0 || !String.Equals(hash, expected, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("安装包校验失败。");
             }
-            return new DesktopUpdate(input);
+            return new DesktopUpdate(input, expected);
         } catch {
             input.Dispose();
             throw;
@@ -429,10 +483,6 @@ internal sealed class DesktopUpdate : IDisposable {
         return new ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory };
     }
 
-    internal void Start() {
-        using (var setup = Process.Start(StartInfo()))
-            if (setup == null) throw new IOException("Windows 未能启动安装程序。");
-    }
     public void Dispose() { installer.Dispose(); }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]

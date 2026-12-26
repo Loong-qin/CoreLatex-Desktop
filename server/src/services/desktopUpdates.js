@@ -110,14 +110,6 @@ async function publicRelease(currentVersion) {
   return data;
 }
 
-async function verified(file, spec) {
-  const info = await fs.promises.lstat(file).catch(() => null);
-  if (!info?.isFile() || info.size !== spec.bytes) return false;
-  const hash = createHash('sha256');
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-  return hash.digest('hex') === spec.sha256;
-}
-
 export function createUpdater({ currentVersion, root = DATA_DIR, query = () => publicRelease(currentVersion), download = downloadVerified }) {
   if (!stable.test(currentVersion)) throw new Error('无效的桌面版本号');
   const dir = () => directory(root, 'updates');
@@ -126,7 +118,7 @@ export function createUpdater({ currentVersion, root = DATA_DIR, query = () => p
   const state = { currentVersion, latestVersion: null, available: false,
     releaseUrl: projectUrl + '/releases', notes: '', publishedAt: null, state: 'idle', error: '', received: 0, total: 0 };
   const status = () => ({ ...state });
-  let checking, transfer, controller, spec;
+  let checking, verifying, transfer, controller, spec;
   // Disk metadata can restore the notification, never authorize an executable.
   try {
     // Only remove abandoned partial files with this updater's exact names.
@@ -147,12 +139,26 @@ export function createUpdater({ currentVersion, root = DATA_DIR, query = () => p
     }
   } catch { /* First run or corrupt cache. Check online as usual. */ }
 
+  async function verified(expected) {
+    try {
+      const file = target();
+      const info = await fs.promises.lstat(file);
+      if (!info.isFile() || info.size !== expected.bytes) return false;
+      const hash = createHash('sha256');
+      for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+      return hash.digest('hex') === expected.sha256;
+    } catch (e) {
+      if (e.code === 'ENOENT') return false;
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(409, '无法读取安装包，请检查文件权限后重试。');
+    }
+  }
+
   async function refresh() {
-    const wasReady = state.state === 'ready';
     Object.assign(state, { state: 'checking', error: '' });
     try {
       const result = release(await query(), currentVersion);
-      const ready = result.spec && await verified(target(), result.spec);
+      const ready = result.spec && await verified(result.spec);
       spec = result.spec;
       Object.assign(state, result.info, { total: spec?.bytes || 0,
         received: ready ? spec.bytes : 0, state: ready ? 'ready' : spec ? 'available' : 'current' });
@@ -163,15 +169,23 @@ export function createUpdater({ currentVersion, root = DATA_DIR, query = () => p
         if (!spec) fs.unlinkSync(target());
       } catch { /* A read-only cache must not suppress a live result. */ }
     } catch (e) {
-      state.state = wasReady ? 'ready' : 'error';
-      state.error = e instanceof HttpError ? e.message : '无法连接 GitHub，请检查网络后重试。';
+      // Keep the last version for the badge, but require a valid manifest again.
+      spec = undefined;
+      Object.assign(state, { state: 'error', total: 0, received: 0,
+        error: e instanceof HttpError ? e.message : '无法连接 GitHub，请检查网络后重试。' });
     }
     return status();
   }
 
   function check() {
-    if (transfer) return Promise.resolve(status());
-    return checking ||= refresh().finally(() => { checking = undefined; });
+    if (checking) return checking.done;
+    if (transfer || verifying) return Promise.resolve(status());
+    // If an install arrives during this refresh, only the previously ready
+    // installer can have been confirmed by the user.
+    const ready = state.state === 'ready' && spec;
+    const done = refresh().finally(() => { checking = undefined; });
+    checking = { ready, done };
+    return done;
   }
 
   async function receive(signal) {
@@ -193,7 +207,7 @@ export function createUpdater({ currentVersion, root = DATA_DIR, query = () => p
 
   function start() {
     if (transfer || state.state === 'ready') return status();
-    if (!spec || checking) throw new HttpError(409, '请先检查可安装更新。');
+    if (!spec || checking || verifying) throw new HttpError(409, '请先检查可安装更新。');
     Object.assign(state, { state: 'downloading', error: '', received: 0 });
     controller = new AbortController();
     transfer = receive(controller.signal).finally(() => { transfer = controller = undefined; });
@@ -206,16 +220,28 @@ export function createUpdater({ currentVersion, root = DATA_DIR, query = () => p
     return status();
   }
 
-  async function installerHash() {
-    if (state.state !== 'ready' || !spec) throw new HttpError(409, '没有可安装的更新。');
-    const expected = spec;
-    if (!(await verified(target(), expected)) || expected !== spec || state.state !== 'ready') {
-      if (expected === spec && state.state === 'ready') Object.assign(state, {
-        state: 'error', received: 0, error: '安装包已更改，请重新下载。' });
-      throw new HttpError(409, '请重新检查并下载更新。');
+  async function verifyInstaller(expected) {
+    if (checking) await checking.done;
+    if (state.state !== 'ready' || !spec || spec.tag !== expected.tag ||
+        spec.bytes !== expected.bytes || spec.sha256 !== expected.sha256) {
+      throw new HttpError(409, state.error || '更新已变化，请重新确认要安装的版本。');
     }
-    return expected.sha256;
+    try {
+      if (await verified(expected)) return expected.sha256;
+      throw new HttpError(409, '安装包已更改，请重新下载。');
+    } catch (e) {
+      Object.assign(state, { state: 'error', received: 0, error: e.message });
+      throw e;
+    }
   }
 
-  return { status, check, start, cancel, installerHash, busy: () => !!transfer };
+  function installerHash() {
+    if (verifying) return verifying;
+    const expected = checking ? checking.ready : state.state === 'ready' && spec;
+    if (!expected) return Promise.reject(new HttpError(409, '没有可安装的更新。'));
+    verifying = verifyInstaller(expected).finally(() => { verifying = undefined; });
+    return verifying;
+  }
+
+  return { status, check, start, cancel, installerHash, busy: () => !!transfer || !!verifying };
 }

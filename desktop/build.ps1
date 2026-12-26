@@ -70,10 +70,11 @@ try {
     $opts = @('/nologo','/target:winexe','/optimize+','/platform:x64','/codepage:65001','/win32manifest:app.manifest',
         '/win32icon:.cache/CoreLatex.ico','/reference:.build/Microsoft.Web.WebView2.Core.dll',
         '/reference:.build/Microsoft.Web.WebView2.WinForms.dll')
-    & $compiler @opts /out:.build/CoreLatex.exe Host.cs Locations.cs
+    & $compiler @opts /out:.build/CoreLatex.exe Host.cs Locations.cs UpdateHandoff.cs
     Assert-Exit 'Windows host compilation'
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /define:DIRECTORY_HELPER /out:.cache/Locations.exe Locations.cs
-    Assert-Exit 'Installer location checker'
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /define:DIRECTORY_HELPER `
+        /reference:System.IO.Compression.dll /main:Install /out:.cache/Locations.exe Locations.cs Install.cs
+    Assert-Exit 'Installer and location checker'
     if (!$NoPackage) {
         $bootstrap = Get-Item -LiteralPath .cache/MicrosoftEdgeWebview2Setup.exe
         $signature = Get-AuthenticodeSignature -LiteralPath $bootstrap.FullName

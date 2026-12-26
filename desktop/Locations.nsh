@@ -125,6 +125,7 @@ FunctionEnd
 ; survive the installer/64-bit helper boundary without shell parsing.
 Function RunLocationCheck
   Pop $3
+  StrCpy $4 5
   ClearErrors
   FileOpen $0 "$PLUGINSDIR\choices.txt" w
   IfErrors locationError
@@ -136,19 +137,20 @@ Function RunLocationCheck
   ExecWait '"$PLUGINSDIR\Locations.exe" $3' $0
   IfErrors locationError
   StrCmp $0 0 checked
+  StrCpy $4 $0
   locationError:
     StrCpy $1 "无法使用所选目录。请检查路径、磁盘及当前账户的写入权限。"
     IfFileExists "$PLUGINSDIR\reason.txt" 0 +4
       FileOpen $0 "$PLUGINSDIR\reason.txt" r
       FileReadUTF16LE $0 $1
       FileClose $0
+    StrCmp $3 "check" +2
+      StrCpy $1 "$1$\r$\n$\r$\n安装日志：$TEMP\CoreLatex-Setup.log"
     MessageBox MB_ICONEXCLAMATION|MB_OK "$1" /SD IDOK
-    SetErrorLevel 5
+    SetErrorLevel $4
     Abort
   checked:
-  ; GetFullPathName returns an empty string for folders not yet created.
-  ; Only canonicalize after the prepare step created both destinations.
-  StrCmp $3 "prepare" 0 keepPaths
+  StrCmp $3 "apply" 0 keepPaths
     GetFullPathName $0 "$INSTDIR"
     GetFullPathName $1 "$ProfileDir"
     StrCmp $0 "" locationError

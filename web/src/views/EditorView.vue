@@ -987,6 +987,10 @@ onBeforeUnmount(() => {
 @media (max-width: 900px) {
   .topbar :deep(.runtime-name) { display: none; }
 }
+@media (max-width: 600px) {
+  .topbar { flex-wrap: wrap; }
+  .topbar > .compile-bar { order: 1; flex-basis: 100%; justify-content: flex-end; }
+}
 @media (max-height: 650px) {
   .topbar { min-height: 46px; padding-block: 5px; }
   .icon-rail { padding-top: 5px; gap: 3px; }
