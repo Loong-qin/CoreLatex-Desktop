@@ -6,6 +6,7 @@ import ElementPlus from 'element-plus';
 import { redo, undo } from '@codemirror/commands';
 import { api } from '../src/api.js';
 import { desktopFiles } from '../src/lib/desktopFiles.js';
+import { setReviewFocus } from '../src/lib/editableReview.js';
 import { editorRuntime } from '../src/lib/editorRuntime.js';
 import { loadReviewDrafts } from '../src/lib/reviewDrafts.js';
 import { useEditorStore } from '../src/stores/editor.js';
@@ -100,6 +101,66 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
   }
   return { editor, view, root, text, click, findButton, replace, setSnapshot, decide, post };
 }
+
+function expectCurrent(view, deleted, added) {
+  const find = selector => [...view.contentDOM.querySelectorAll(selector)];
+  const widgets = find('.cm-diff-del-widget.cm-diff-current');
+  const lines = find('.cm-line.cm-diff-add.cm-diff-current');
+  expect(widgets.map(el => el.textContent)).toEqual(deleted);
+  // CodeMirror may place the old-side widget inside the first green line.
+  expect(lines.map(el => view.state.doc.lineAt(view.posAtDOM(el)).text)).toEqual(added);
+  const elements = [...widgets, ...lines];
+  expect(find('.cm-diff-current')).toHaveLength(elements.length);
+  for (const [edge, element] of [['start', elements[0]], ['end', elements.at(-1)]]) {
+    const markers = find('.cm-diff-current-' + edge);
+    expect(markers).toHaveLength(element ? 1 : 0);
+    if (element) expect(markers[0]).toBe(element);
+  }
+}
+
+it('focuses identical changes by index without mutating the other widgets or the document', async () => {
+  const current = 'new\nsame\nnew\n';
+  const { view, text, post } = await openReview('old\nsame\nold\n', current);
+  for (const index of [1, 0, -1]) {
+    view.dispatch({ effects: setReviewFocus.of(index) });
+    for (const selector of ['.cm-diff-del-widget', '.cm-line.cm-diff-add']) {
+      const items = [...view.contentDOM.querySelectorAll(selector)];
+      expect(items.map(el => el.classList.contains('cm-diff-current'))).toEqual([index === 0, index === 1]);
+    }
+  }
+  expectCurrent(view, [], []);
+  expect(text()).toBe(current);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('moves the current outline between replacement, deletion and addition without marking context lines', async () => {
+  const base = 'head\nold\nmiddle\nremoved\ntail\n';
+  const current = 'head\nnew\nmiddle\ntail\ninserted\n';
+  const { view, click, text, post } = await openReview(base, current);
+  expectCurrent(view, [], []);
+  click('下一处修改');
+  await nextTick();
+  expectCurrent(view, ['old'], ['new']);
+  click('下一处修改');
+  await nextTick();
+  expectCurrent(view, ['removed'], []);
+  expect(view.contentDOM.querySelectorAll('.cm-diff-add')).toHaveLength(2);
+  expect(view.contentDOM.querySelectorAll('.cm-diff-del-widget')).toHaveLength(2);
+  click('下一处修改');
+  await nextTick();
+  expectCurrent(view, [], ['inserted']);
+  click('上一处修改');
+  await nextTick();
+  expectCurrent(view, ['removed'], []);
+  view.dispatch({ selection: { anchor: view.state.doc.line(2).from + 1 } });
+  await nextTick();
+  expectCurrent(view, ['old'], ['new']);
+  click('退出审阅');
+  await nextTick();
+  expectCurrent(view, [], []);
+  expect(text()).toBe(current);
+  expect(post).not.toHaveBeenCalled();
+});
 
 it('allows edits only inside green lines, keeping unchanged lines and deleted widgets read-only', async () => {
   const current = 'head\nnew\nmiddle\ntail\ninserted\n';
@@ -300,11 +361,13 @@ it('keeps other drafts when accepting an added line after an expanded replacemen
   const { editor, view, replace, text, decide } = await openReview(base, current);
   await replace('new', 'one\ntwo');
   expect(editor.diffReview.hunkIdx).toBe(0);
+  expectCurrent(view, ['old'], ['one', 'two']);
   // A document transaction alone must select the hunk it edits.
   const { from, to } = view.state.doc.line(5);
   view.dispatch({ changes: { from, to, insert: 'polished' }, userEvent: 'input.type' });
   await nextTick();
   expect(editor.diffReview.hunkIdx).toBe(1);
+  expectCurrent(view, [], ['polished']);
   const updated = 'head\nnew\nmiddle\npolished\ntail\n';
   const [, body] = await decide('保留此修改', updated, 'head\nold\nmiddle\npolished\ntail\n');
   expect(body).toMatchObject({ action: 'accept', current, editedText: 'polished\n',
@@ -312,9 +375,11 @@ it('keeps other drafts when accepting an added line after an expanded replacemen
   expect(text()).toBe('head\none\ntwo\nmiddle\npolished\ntail\n');
   expect(editor.diffReviewSyncing).toBe(false);
   expect(editor.diffReview.hunks).toHaveLength(1);
+  expectCurrent(view, ['old'], ['one', 'two']);
   const [, remaining] = await decide('保留此修改', text());
   expect(remaining).toMatchObject({ action: 'accept', current: updated, revision: 8, editedText: 'one\ntwo\n' });
   expect(editor.diffReview).toBeNull();
+  expectCurrent(view, [], []);
 });
 
 it.each(['accept', 'revert'])('submits edits only when keeping all pending changes (action=%s)', async action => {

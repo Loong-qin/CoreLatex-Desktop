@@ -103,8 +103,8 @@ import { collaboration, commentTools, desktopFiles, pendingProjectEdits } from '
 import { useEditorRuntime } from '../../lib/editorRuntime.js';
 import { useProjectContext } from '../../lib/projectContext.js';
 import { parseLatexOutline } from '../../lib/outline.js';
-import { getReviewDrafts, getReviewHunks, getReviewEditIndex, reviewEditing, reviewDraftText, setReviewSnapshot } from '../../lib/editableReview.js';
-import { setDiffDeco, diffDecoField, reviewHunksFor, searchHlField, setSearchHl, buildSearchHlDeco } from '../../lib/diffDecorations.js';
+import { getReviewDrafts, getReviewHunks, getReviewEditIndex, reviewEditing, reviewDraftText, setReviewSnapshot, syncReviewFocus } from '../../lib/editableReview.js';
+import { setDiffDeco, diffDecoField, reviewHunksFor, currentReviewRanges, searchHlField, setSearchHl, buildSearchHlDeco } from '../../lib/diffDecorations.js';
 
 const emit = defineEmits(['context-menu', 'save-compile', 'add-review']);
 const store = useEditorStore();
@@ -481,7 +481,10 @@ function drawReviewSnapshot(entry, dr) {
   }
   dr.waitingForRoom = text !== dr.current;
   if (store.diffReviewSyncing) {
-    if (DESKTOP) updateReviewLock(entry);
+    if (DESKTOP) {
+      syncReviewFocus(entry.view, -1);
+      updateReviewLock(entry);
+    }
     else entry.view.dispatch({ effects: setDiffDeco.of(Decoration.none) });
     if (!dr.refreshing) queueReviewRefresh(entry);
     return;
@@ -501,11 +504,13 @@ function drawReviewSnapshot(entry, dr) {
       entry.hasGreenLines = original.some(h => h.adds > 0);
     }
     updateReviewLock(entry);
+    syncReviewFocus(entry.view, dr.hunkIdx);
     hunks = getReviewHunks(entry.view.state);
   } else {
     entry.reviewRevision = dr.revision;
     hunks = reviewHunksFor(dr.base, dr.current);
-    entry.view.dispatch({ effects: setDiffDeco.of(Decoration.set(hunks.flatMap((h) => h.ranges), true)) });
+    const ranges = hunks.flatMap((h, i) => i === dr.hunkIdx ? currentReviewRanges(h.ranges) : h.ranges);
+    entry.view.dispatch({ effects: setDiffDeco.of(Decoration.set(ranges, true)) });
   }
   if (dr.keepPos || dr.resume || dr.noJump) {
     dr.keepPos = true;
@@ -553,6 +558,12 @@ watch(() => store.diffReview?.signal, () => {
   const dr = store.diffReview;
   const entry = dr && views.get(dr.filePath);
   if (entry && entry.diffing) drawReviewSnapshot(entry, dr);
+});
+// A cursor move or a draft edit can select a different change without
+// issuing a navigation signal. Keep the viewport and the selection intact.
+watch(() => store.diffReview?.hunkIdx, index => {
+  const entry = views.get(store.diffReview?.filePath);
+  if (entry?.diffing && !entry.destroyed) syncReviewFocus(entry.view, store.diffReviewSyncing ? -1 : index);
 });
 watch(() => store.reviewBusy, (busy) => {
   const entry = views.get(store.diffReview?.filePath);
@@ -1231,6 +1242,41 @@ onBeforeUnmount(() => {
   padding: 0 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* Inset edges keep line wrapping, caret positions and scroll height stable.
+   CodeMirror nests the deleted widget inside the first replacement line. */
+.cm-host :deep(.cm-diff-current) {
+  --review-top: 0px;
+  --review-bottom: 0px;
+  box-shadow: inset 4px 0 var(--review-current), inset -1px 0 var(--review-current),
+    inset 0 var(--review-top) var(--review-current), inset 0 var(--review-bottom) var(--review-current);
+}
+.cm-host :deep(.cm-diff-current-start),
+.cm-host :deep(.cm-line.cm-diff-current:has(.cm-diff-current-start)) {
+  --review-top: 2px;
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+}
+.cm-host :deep(.cm-diff-current-end) {
+  --review-bottom: -2px;
+  border-bottom-left-radius: 4px;
+  border-bottom-right-radius: 4px;
+}
+.cm-host :deep(.cm-line.cm-diff-add.cm-diff-current) {
+  background-color: rgba(38, 162, 105, 0.23);
+}
+.cm-host :deep(.cm-diff-del-widget.cm-diff-current) {
+  border-left-color: transparent;
+  background-color: color-mix(in srgb, #e5534b 18%, var(--bg2));
+}
+.cm-host :deep(.cm-line.cm-diff-current .cm-diff-del-widget.cm-diff-current) {
+  background-clip: padding-box;
+  box-shadow: inset 0 var(--review-top) var(--review-current);
+  border-radius: 0;
+}
+@media (forced-colors: active) {
+  .cm-host :deep(.cm-diff-current) { outline: 2px solid Highlight; outline-offset: -2px; }
+  .cm-host :deep(.cm-line.cm-diff-current .cm-diff-del-widget) { outline: none; }
 }
 /* 字词级标注：行内具体发生变动的字符段在整行红绿底色上再加深一层 */
 .cm-host :deep(.cm-diff-add .cm-diff-add-mark) {
