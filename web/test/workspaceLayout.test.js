@@ -13,7 +13,10 @@ vi.mock('../src/api.js', () => ({
 }));
 vi.mock('../src/stores/auth.js', () => ({ useAuthStore: () => ({
   user: { username: 'Researcher' }, refreshUsage: vi.fn(),
-  usage: { projectCount: 1, projectQuota: -1, storageUsed: 42, storageQuota: -1, compileSecondsUsed: 0, compileSecondsQuota: -1 },
+  usage: {
+    projectCount: 14, projectQuota: -1, storageUsed: 42, storageQuota: -1, compileSecondsUsed: 31, compileSecondsQuota: -1,
+    ai: { totalTokens: 517_850_061, inputTokens: 507_660_254, outputTokens: 10_189_807, requests: 7_152 },
+  },
 }) }));
 vi.mock('../src/stores/ui.js', () => ({ useUiStore: () => ({ error: vi.fn() }) }));
 vi.mock('../src/lib/platform.js', () => ({ DESKTOP: true }));
@@ -60,6 +63,20 @@ afterEach(() => {
   observers.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it('shows compact desktop usage with exact counts on hover and no server quotas', async () => {
+  await mountProjects();
+  expect(find('.usage-card .usage-row .muted').textContent).toBe('14');
+  expect(find('.usage-card').textContent).toContain('42 B');
+  expect(find('.usage-card').textContent).toContain('31 s');
+  expect(find('.usage-ai-total').textContent).toContain('总 Token 517.85M');
+  expect(find('.token-input > dd').textContent).toBe('507.66M');
+  expect(find('.token-input + .token-metric dd').textContent).toBe('10.19M');
+  expect(find('.usage-card .ai-line').textContent).toBe('请求 7.15K 次');
+  expect([...root.querySelectorAll('.usage-card [title]')].map(node => node.title)).toEqual([
+    '517,850,061', '507,660,254', '10,189,807', '7,152',
+  ]);
 });
 
 it('clamps the sidebar without overwriting the saved width and resizes from the visible edge', async () => {

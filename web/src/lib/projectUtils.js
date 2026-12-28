@@ -28,9 +28,14 @@ export function usagePercent(used, quota) {
 }
 
 const tokenNumberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const compactCountFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
 
 export function formatTokens(n) {
   return tokenNumberFormat.format(Math.max(0, n || 0));
+}
+
+export function formatCompactCount(n) {
+  return compactCountFormat.format(Math.max(0, n || 0));
 }
 
 /** 项目拥有者在归档和回收站中仍可撤销智能体令牌。 */

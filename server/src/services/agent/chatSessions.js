@@ -291,6 +291,7 @@ export function serializeChatSummary(row) {
   if (!row) return null;
   return {
     id: row.id,
+    seq: row.seq,
     projectId: row.project_id,
     title: row.title || '',
     titleSource: row.title_source || '',
