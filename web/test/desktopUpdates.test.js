@@ -43,7 +43,9 @@ beforeEach(() => {
     if (path.startsWith('/api/projects')) return { projects: [] };
     return {};
   });
-  post = vi.spyOn(api, 'post').mockResolvedValue(release);
+  post = vi.fn().mockResolvedValue(release);
+  vi.spyOn(api, 'post').mockImplementation((path, ...args) =>
+    path === '/api/desktop/mcp/workspace' ? Promise.resolve({}) : post(path, ...args));
 });
 afterEach(() => {
   app?.unmount();

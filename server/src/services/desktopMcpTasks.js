@@ -50,7 +50,7 @@ function context(project, user) {
   const memories = listProjectMemories(db, project.id).map(({ seq, category, title, content, pinned, source }) =>
     ({ id: seq, category, title, content, pinned, source }));
   const data = {
-    project: { name: project.name, mainFile: project.main_file, engine: project.compile_engine, texLive: texYear(project.tex_version) },
+    project: { publicId: project.public_id, name: project.name, mainFile: project.main_file, engine: project.compile_engine, texLive: texYear(project.tex_version) },
     styles: getActiveStylePresets(user.id, db).map(({ category, name, revision, instructions }) => ({ category, name, revision, instructions })),
     memories, chineseAlignment: !!db.prepare('SELECT chinese_support FROM settings WHERE user_id=?').get(user.id)?.chinese_support,
     rules: [
@@ -240,10 +240,14 @@ async function install(task, packages) {
 export function createMcpTaskSession(grant, signal) {
   const { user, grantId } = grant;
   let task;
-  const dispose = () => { void task?.compilationCache.cleanup(); };
+  const dispose = () => {
+    if (!task) return;
+    grant.locks.delete(task.taskId);
+    void task.compilationCache.cleanup();
+  };
   const access = () => {
     signal.throwIfAborted();
-    const project = grant.current();
+    const project = grant.current(task.project);
     check(task.contextVersion === context(project, user).contextVersion, 'CONTEXT_REQUIRED',
       '项目设置、记忆或风格有更新。请重新调用 get_task_context。');
     return project;
@@ -257,7 +261,8 @@ export function createMcpTaskSession(grant, signal) {
     }
     task.project = project;
     task.contextVersion = next.contextVersion;
-    return { ...next, goal: task.goal, taskId: task.taskId, intent: task.intent };
+    grant.locks.set(task.taskId, project.name);
+    return { ...next, scope: grant.scope, goal: task.goal, taskId: task.taskId, intent: task.intent };
   };
   const status = (project, taskId) => {
     const proposal = mcpProposalStatus({ project, grantId, taskId });
@@ -281,7 +286,7 @@ export function createMcpTaskSession(grant, signal) {
       try {
         const proposal = submitMcpProposal({ project, user, grantId, taskId: task.taskId, files });
         result = { ...result, state: 'review_ready', proposal };
-        grant.revision++;
+        grant.notify(project);
       } catch (err) { fs.rmSync(dest, { force: true }); throw err; }
     } else if (task.intent === 'repair' && task.installed.length) {
       check(task.compile?.ok && await checkCompilationFreshness(task) === 'current', 'COMPILE_REQUIRED', '请先解决当前编译错误。');
@@ -289,7 +294,7 @@ export function createMcpTaskSession(grant, signal) {
       const output = await compileProject({ project, user, signal, beforeCompile: access });
       check(output.status === 'success', 'BUILD_FAILED', '正式编译未通过，请检查最新诊断。');
       result.formalBuild = true;
-      grant.revision++;
+      grant.notify(project);
     } else if (task.compile) {
       result.compiled = task.compile.ok;
       if (!task.compile.ok) result.state = 'diagnosed';
@@ -302,26 +307,32 @@ export function createMcpTaskSession(grant, signal) {
     dispose,
     async call(tool, args) {
       signal.throwIfAborted();
-      const project = grant.current();
       if (tool === 'connect_task') {
         check(!task || task.finished, 'TASK_ACTIVE', '已有任务。请先 finish_task 或 discard_task。');
         check(['repair','read'].includes(args.intent) && validString(args.goal) && args.goal.trim() && args.goal.length <= 8000,
           'INVALID_TASK', '请指定任务类型和目标。');
         check(args.intent === 'read' || grant.mode === 'repair', 'READ_ONLY', '此配置只允许读取和诊断。');
+        check(args.projectName === undefined || (validString(args.projectName) && args.projectName.trim() && args.projectName.length <= 120),
+          'INVALID_TASK', '请提供有效的项目名称，或省略名称使用当前项目。');
+        const project = grant.select(args.projectName);
         task = { project, user, signal, projectDir: projectDir(project.id), taskId: randomUUID(), goal: args.goal,
           intent: args.intent, changesetBuffer: [], resolved: new Map(), installed: [], mcpAccess: access,
           agentConfig: { confirmBeforeApply: true }, compilationCache: createCompilationCache({ signal }) };
-        return { result: details(project) };
+        try { return { result: details(project) }; }
+        catch (error) { dispose(); task = undefined; throw error; }
       }
       check(task, 'CONNECT_REQUIRED', '请先使用 connect_task。');
-      if (tool === 'task_status') return { result: status(project, args.taskId ?? task.taskId) };
-      if (tool === 'finish_task' && task.finished) return { result: status(project, task.taskId) };
-      check(!task.finished, 'TASK_ENDED', '此任务已结束，请新建任务。');
-      if (tool === 'discard_task') {
+      // Even a removed or archived project must be releasable. Only dropping
+      // the in-memory draft may proceed without re-opening its original target.
+      if (tool === 'discard_task' && !task.finished) {
         task.finished = { taskId: task.taskId, state: 'discarded', installed: task.installed };
         dispose();
         return { result: task.finished };
       }
+      const project = grant.current(task.project);
+      if (tool === 'task_status') return { result: status(project, args.taskId ?? task.taskId) };
+      if (tool === 'finish_task' && task.finished) return { result: status(project, task.taskId) };
+      check(!task.finished, 'TASK_ENDED', '此任务已结束，请新建任务。');
       if (tool === 'get_task_context') return { result: details(project) };
       access();
       if (tool === 'edit_draft' || tool === 'install_tex_packages') {

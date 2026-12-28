@@ -23,6 +23,7 @@ import DesktopUpdateNotice from './components/DesktopUpdateNotice.vue';
 import { useDesktopUpdatesStore } from './stores/desktopUpdates.js';
 import ProjectWorkspaceTabs from './components/editor/ProjectWorkspaceTabs.vue';
 import { createProjectWorkspaces } from './lib/projectWorkspaces.js';
+import { useDesktopMcpWorkspace } from './lib/desktopMcpWorkspace.js';
 import { WORKSPACE_CONTEXT } from './lib/projectContext.js';
 import { useAuthStore } from './stores/auth.js';
 import { projectPath } from './lib/projectNavigation.js';
@@ -62,6 +63,7 @@ const openedProjects = computed(() => workspaces.sessions.map((s) => {
 provide(WORKSPACE_CONTEXT, {
   projects: openedProjects,
   activeProjectId: computed(() => route.name === 'editor' ? String(route.params.id) : ''),
+  mcp: DESKTOP ? useDesktopMcpWorkspace(activeSession, workspaces.sessions) : null,
   activateProject, closeProject, updateProjectName,
 });
 const stopSoundUnlock = installCompletionSoundUnlock();

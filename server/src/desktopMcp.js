@@ -10,6 +10,7 @@ import { requireProjectAccess } from './access.js';
 import { HttpError, asyncHandler } from './util.js';
 import { assertWorkAdmission } from './services/maintenance.js';
 import { createMcpTaskSession, McpError, mcpPreview, pruneMcpPreviews } from './services/desktopMcpTasks.js';
+import { desktopMcpWorkspace, publishMcpProfile, clearMcpProfile } from './services/desktopMcpWorkspace.js';
 
 const plugin = fileURLToPath(new URL('../mcp/corelatex-mcp.mjs', import.meta.url));
 const hex = () => randomBytes(32).toString('hex');
@@ -17,7 +18,7 @@ const isHex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const mac = (key, value) => createHmac('sha256', key).update(value).digest('hex');
 const MAX_FRAME = 4 * 1024 * 1024;
 
-// Each project has an independent pipe. A pipe name identifies a grant, never
+// Each grant has an independent pipe. A pipe name identifies a grant, never
 // authorizes it. Prove both endpoints without sending the bearer in either direction.
 function accept(socket, grant, token) {
   const abort = new AbortController();
@@ -81,10 +82,20 @@ function accept(socket, grant, token) {
 
 export function mountDesktopMcp(app, user) {
   const db = getDb();
-  // The database stores a random, revocable seed only. Bind it to the data
-  // directory's secret and project so that a copied row cannot grant access.
+  // Separate records and key domains keep existing project credentials usable
+  // and prevent them from ever acquiring permission to follow the workspace.
   db.exec("CREATE TABLE IF NOT EXISTS desktop_mcp_grants (project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, mode TEXT NOT NULL CHECK(mode IN ('read','repair')), seed TEXT NOT NULL)");
-  const grants = new Map();
+  db.exec("CREATE TABLE IF NOT EXISTS desktop_mcp_follow (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, mode TEXT NOT NULL CHECK(mode IN ('read','repair')), seed TEXT NOT NULL)");
+  const workspace = desktopMcpWorkspace(db, user);
+  app.post('/api/desktop/mcp/workspace', express.json({ limit: '64kb' }), (req, res) => {
+    workspace.update(req.body ?? {});
+    res.json({ ok: true });
+  });
+  const grants = new Map(), revisions = new Map();
+  const follow = Symbol('follow');
+  const fixedRow = db.prepare('SELECT mode,seed FROM desktop_mcp_grants WHERE project_id=?');
+  const followRow = db.prepare('SELECT mode,seed FROM desktop_mcp_follow WHERE user_id=?');
+  const stored = id => id === follow ? followRow.get(user.id) : fixedRow.get(id);
   let closed = false;
   function stop(id) {
     const grant = grants.get(id);
@@ -92,20 +103,34 @@ export function mountDesktopMcp(app, user) {
     grants.delete(id);
     grant.server.close();
     for (const disconnect of grant.clients) disconnect();
+    if (id === follow) clearMcpProfile(grant.token);
   }
   const activate = async (project, mode, seed, persist) => {
-    const token = mac(getJwtSecret(), JSON.stringify(['desktop-mcp-v1', project.public_id, mode, seed]));
+    const id = project?.id ?? follow;
+    const key = project ? ['desktop-mcp-v1', project.public_id, mode, seed] : ['desktop-mcp-follow-v1', user.id, mode, seed];
+    const token = mac(getJwtSecret(), JSON.stringify(key));
     const grantId = createHash('sha256').update(token).digest('hex').slice(0, 32);
     const grant = {
-      grantId, mode, user, clients: new Set(), online: 0, revision: 0,
-      current() {
+      grantId, mode, user, token, scope: project ? 'project' : 'follow',
+      clients: new Set(), locks: new Map(), online: 0,
+      notify(target) { revisions.set(target.id, (revisions.get(target.id) ?? 0) + 1); },
+      select(name) {
+        // The workspace is consulted exactly once, at task creation.
+        const selected = project ?? { public_id: workspace.target(name) };
+        const live = this.current(selected);
+        if (project && name !== undefined && name !== live.name)
+          throw new McpError('PROJECT_SCOPE', '此配置只能操作已单独授权的项目。');
+        return live;
+      },
+      current(target) {
         assertWorkAdmission(db);
-        const active = db.prepare('SELECT seed FROM desktop_mcp_grants WHERE project_id=?').get(project.id);
+        const active = stored(id);
         const account = db.prepare('SELECT status FROM users WHERE id=?').get(user.id);
-        if (closed || grants.get(project.id) !== grant || active?.seed !== seed || account?.status !== 'active')
+        if (closed || grants.get(id) !== grant || active?.seed !== seed || active.mode !== mode || account?.status !== 'active')
           throw new HttpError(403, '连接已撤销，请在桌面版中重新连接。');
-        const live = requireProjectAccess(user, project.public_id, { write: true }).project;
-        if (live.id !== project.id || live.owner_id !== user.id) throw new HttpError(403, '不可访问此项目。');
+        const live = requireProjectAccess(user, target.public_id, { write: true }).project;
+        if ((target.id != null && live.id !== target.id) || (project && live.id !== project.id) || live.owner_id !== user.id)
+          throw new HttpError(403, '不可访问此项目。');
         checkedDirectory(projectDir(live.id));
         return live;
       },
@@ -116,29 +141,44 @@ export function mountDesktopMcp(app, user) {
       server.once('error', reject);
       server.listen('\\\\.\\pipe\\CoreLatex-MCP-' + grantId, () => {
         server.removeListener('error', reject);
-        server.on('error', () => { if (grants.get(project.id) === grant) stop(project.id); });
+        server.on('error', () => { if (grants.get(id) === grant) stop(id); });
         resolve();
       });
     });
     server.unref();
     try {
       if (closed) throw new HttpError(503, '桌面版正在退出。');
-      if (persist) {
+      if (id === follow) {
+        db.transaction(() => {
+          if (persist) db.prepare('INSERT OR REPLACE INTO desktop_mcp_follow(user_id,mode,seed) VALUES(?,?,?)').run(user.id, mode, seed);
+          publishMcpProfile(token);
+        })();
+      } else if (persist) {
         requireProjectAccess(user, project.public_id, { write: true });
         db.prepare('INSERT OR REPLACE INTO desktop_mcp_grants(project_id,mode,seed) VALUES(?,?,?)').run(project.id, mode, seed);
       }
-      stop(project.id);
-      grants.set(project.id, grant);
+      stop(id);
+      grants.set(id, grant);
     } catch (err) { server.close(); throw err; }
     return { mcpServers: { corelatex: { command: process.execPath, args: [plugin], env: { CORELATEX_MCP_TOKEN: token } } } };
   };
   const available = process.platform === 'win32' && fs.existsSync(plugin);
-  const ready = available ? Promise.all(db.prepare('SELECT p.id,p.public_id,g.mode,g.seed FROM desktop_mcp_grants g JOIN projects p ON p.id=g.project_id WHERE p.owner_id=?').all(user.id)
-    .map(p => activate(p, p.mode, p.seed, false).catch(() => console.error('[MCP] 无法恢复项目连接，请重新生成配置。')))) : Promise.resolve();
+  const restore = async () => {
+    if (!available) return;
+    const rows = db.prepare('SELECT p.id,p.public_id,g.mode,g.seed FROM desktop_mcp_grants g JOIN projects p ON p.id=g.project_id WHERE p.owner_id=?').all(user.id);
+    const global = stored(follow);
+    if (global) rows.push(global);
+    await Promise.all(rows.map(p => activate(p.id == null ? null : p, p.mode, p.seed, false)
+      .catch(() => console.error('[MCP] 无法恢复授权，请重新生成配置。'))));
+  };
+  const ready = restore();
   const status = id => {
-    const grant = grants.get(id);
-    const stored = db.prepare('SELECT mode FROM desktop_mcp_grants WHERE project_id=?').get(id);
-    return { enabled: !!stored, mode: stored?.mode ?? null, revision: grant?.revision ?? 0, active: !!grant?.online };
+    const state = key => {
+      const row = stored(key);
+      return { enabled: !!row, mode: row?.mode ?? null, active: !!grants.get(key)?.online };
+    };
+    return { ...state(id), revision: revisions.get(id) ?? 0,
+      follow: { ...state(follow), lockedProjects: [...new Set(grants.get(follow)?.locks.values())] } };
   };
   const route = '/api/projects/:projectId/desktop-mcp';
   pruneMcpPreviews();
@@ -153,10 +193,14 @@ export function mountDesktopMcp(app, user) {
     const { project, access } = requireProjectAccess(user, req.params.projectId);
     if (access !== 'owner') throw new HttpError(403, '仅项目所有者可管理 MCP。');
     if (req.method === 'GET') return res.json(status(project.id));
-    if (updating.has(project.id)) throw new HttpError(409, '项目连接正在更新。');
+    const scope = req.query.scope ?? 'project';
+    if (!['project', 'follow'].includes(scope)) throw new HttpError(400, '请选择有效的 MCP 授权范围。');
+    const id = scope === 'follow' ? follow : project.id;
+    if (updating.has(id)) throw new HttpError(409, '连接正在更新。');
     if (req.method === 'DELETE') {
-      db.prepare('DELETE FROM desktop_mcp_grants WHERE project_id=?').run(project.id);
-      stop(project.id);
+      if (id === follow) db.prepare('DELETE FROM desktop_mcp_follow WHERE user_id=?').run(user.id);
+      else db.prepare('DELETE FROM desktop_mcp_grants WHERE project_id=?').run(project.id);
+      stop(id);
       return res.json(status(project.id));
     }
     if (req.method !== 'POST') return res.sendStatus(405);
@@ -165,11 +209,11 @@ export function mountDesktopMcp(app, user) {
     const mode = req.body?.mode;
     if (!['read', 'repair'].includes(mode)) throw new HttpError(400, '请选择只读或修复模式。');
     requireProjectAccess(user, project.public_id, { write: true });
-    updating.add(project.id);
+    updating.add(id);
     try {
-      const config = await activate(project, mode, hex(), true);
+      const config = await activate(id === follow ? null : project, mode, hex(), true);
       res.set('Cache-Control', 'no-store').json({ ...status(project.id), config });
-    } finally { updating.delete(project.id); }
+    } finally { updating.delete(id); }
   }));
   return () => { closed = true; for (const id of grants.keys()) stop(id); };
 }

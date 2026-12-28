@@ -19,7 +19,9 @@ vi.mock('../src/lib/pdfDocument.js', () => ({
 
 const base = '/api/projects/abc';
 const endpoint = base + '/desktop-mcp';
+const followEndpoint = endpoint + '?scope=follow';
 const disabled = { enabled: false, mode: null, active: false, revision: 0 };
+const noFollow = { enabled: false, mode: null, active: false, lockedProjects: [] };
 const grant = mode => ({ enabled: true, mode, active: false, revision: 0 });
 const proposal = {
   id: 9, status: 'pending', externalAgent: 'CoreLatex MCP', applied: false, manualOnly: true, proposalRevision: 3,
@@ -33,6 +35,12 @@ const click = async (label, scope) => {
   target.click();
   await wait();
 };
+async function select(value) {
+  const input = document.querySelector('input[value="' + value + '"]');
+  input.click();
+  await nextTick();
+  expect(input.checked).toBe(true);
+}
 let app, pinia, root, editor, status, pending, get, post, copy, flush;
 function mount(component = DesktopMcp, props) {
   app = createApp(component, props).use(pinia).use(ElementPlus);
@@ -45,7 +53,7 @@ beforeEach(() => {
   editor = useEditorStore(pinia);
   editor.projectId = 'abc';
   editor.project = { publicId: 'abc', name: '论文' };
-  status = disabled;
+  status = { ...disabled, follow: noFollow };
   pending = [];
   vi.spyOn(useUiStore(pinia), 'toast').mockImplementation(() => {});
   copy = vi.fn().mockResolvedValue();
@@ -61,12 +69,18 @@ beforeEach(() => {
     throw new Error(path);
   });
   post = vi.spyOn(api, 'post').mockImplementation(async (path, { mode }) => {
-    if (path !== endpoint) throw new Error(path);
-    status = grant(mode);
-    const server = { command: 'node', args: ['plugin.mjs'], env: { CORELATEX_MCP_TOKEN: 'secret-' + mode } };
+    if (path !== endpoint && path !== followEndpoint) throw new Error(path);
+    const follow = path === followEndpoint;
+    if (follow) status = { ...status, follow: { ...noFollow, enabled: true, mode } };
+    else status = { ...status, ...grant(mode) };
+    const token = (follow ? 'auto-' : 'secret-') + mode;
+    const server = { command: 'node', args: ['plugin.mjs'], env: { CORELATEX_MCP_TOKEN: token } };
     return { ...status, config: { mcpServers: { corelatex: server } } };
   });
-  vi.spyOn(api, 'del').mockImplementation(async () => (status = disabled));
+  vi.spyOn(api, 'del').mockImplementation(async path => {
+    status = path === followEndpoint ? { ...status, follow: noFollow } : { ...status, ...disabled };
+    return status;
+  });
 });
 afterEach(() => {
   app.unmount();
@@ -81,6 +95,7 @@ afterEach(() => {
 it('flushes the project before granting read access, copies only on request, rotates and revokes', async () => {
   mount();
   await click('MCP 插件');
+  await select('project');
   expect(document.querySelector('input[value=read]').checked).toBe(true);
   await click('复制地址');
   expect(copy).toHaveBeenCalledWith('https://github.com/Loong-qin/CoreLatex-MCP');
@@ -119,6 +134,7 @@ it('flushes the project before granting read access, copies only on request, rot
 it('never issues a grant on save failure or exposes a late key after closing', async () => {
   mount();
   await click('MCP 插件');
+  await select('project');
   flush.mockRejectedValueOnce(new Error('保存失败'));
   await click('授权并生成配置');
   expect(document.body.textContent).toContain('保存失败');
@@ -127,7 +143,7 @@ it('never issues a grant on save failure or exposes a late key after closing', a
   post.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
   await click('授权并生成配置');
   await click('关闭');
-  status = grant('read');
+  status = { ...grant('read'), follow: noFollow };
   release({ ...status, config: { mcpServers: { corelatex: { env: { token: 'late' } } } } });
   await wait();
   await click('MCP 插件');
@@ -136,14 +152,87 @@ it('never issues a grant on save failure or exposes a late key after closing', a
   expect(copy).not.toHaveBeenCalled();
 });
 
-it('refreshes only changed revisions, retries a busy review and stops polling on revoke', async () => {
+it('defaults to automatic read access and rotates and revokes it independently of an existing project grant', async () => {
+  status = { ...grant('repair'), active: true, follow: noFollow };
+  mount();
+  await click('MCP 插件');
+  expect(document.querySelector('input[value=follow]').checked).toBe(true);
+  expect(document.querySelector('input[value=read]').checked).toBe(true);
+  expect(document.body.textContent).toContain('同一 Windows 账户');
+  expect(document.body.textContent).toContain('无需复制配置');
+  expect(root.querySelector('.mcp-trigger').title).toContain('仅此项目 · 修复 · 已连接');
+  await click('开启自动跟随');
+  expect(flush).toHaveBeenCalledWith('abc');
+  expect(post).toHaveBeenCalledWith(followEndpoint, { mode: 'read' }, expect.objectContaining({ cache: 'no-store' }));
+  expect(copy).not.toHaveBeenCalled();
+  expect(document.body.innerHTML).not.toContain('auto-read');
+  expect(JSON.stringify([pinia.state.value, localStorage, sessionStorage])).not.toContain('auto-read');
+  await click('复制 MCP 配置');
+  expect(JSON.parse(copy.mock.calls.at(-1)[0]).mcpServers.corelatex.env.CORELATEX_MCP_TOKEN).toBe('auto-read');
+  await select('repair');
+  await click('重置配置');
+  expect(post).toHaveBeenLastCalledWith(followEndpoint, { mode: 'repair' }, expect.anything());
+  copy.mockRejectedValueOnce(new Error('Unavailable'));
+  await click('复制 MCP 配置');
+  const field = document.querySelector('textarea');
+  expect(field.value).toContain('auto-repair');
+  await select('project');
+  expect(field.value).toBe('');
+  expect(button('复制 MCP 配置')).toBeUndefined();
+  expect(document.querySelector('input[value=repair]').checked).toBe(true);
+  await select('follow');
+  expect(button('复制 MCP 配置')).toBeUndefined();
+  await click('撤销自动跟随');
+  expect(api.del).toHaveBeenCalledWith(followEndpoint);
+  expect(button('开启自动跟随')).toBeTruthy();
+  expect(root.querySelector('.mcp-trigger').title).toContain('仅此项目 · 修复 · 已连接');
+  expect(root.querySelector('.connected')).toBeTruthy();
+});
+
+it('displays all locked projects and leaves the live follow connection alone when a fixed grant changes', async () => {
+  status.follow = { enabled: true, mode: 'repair', active: true, lockedProjects: ['旧项目', '另一篇论文'] };
+  mount();
+  await click('MCP 插件');
+  expect(document.querySelector('.target .project').textContent).toBe('论文');
+  expect(document.querySelector('.locked').textContent).toContain('旧项目、另一篇论文');
+  expect(document.querySelector('input[value=repair]').checked).toBe(true);
+  await select('project');
+  expect(document.querySelector('input[value=read]').checked).toBe(true);
+  await click('授权并生成配置');
+  expect(post).toHaveBeenCalledWith(endpoint, { mode: 'read' }, expect.anything());
+  await click('撤销授权');
+  expect(api.del).toHaveBeenCalledWith(endpoint);
+  expect(root.querySelector('.mcp-trigger').title).toContain('自动跟随 · 修复 · 已连接');
+  expect(document.querySelector('.locked').textContent).toContain('旧项目');
+  await select('follow');
+  expect(document.querySelector('input[value=repair]').checked).toBe(true);
+});
+
+it('never posts automatic credentials to a legacy service that cannot distinguish the two scopes', async () => {
+  status = disabled;
+  mount();
+  await click('MCP 插件');
+  expect(document.querySelector('input[value=follow]').disabled).toBe(true);
+  expect(document.querySelector('input[value=project]').checked).toBe(true);
+  expect(button('开启自动跟随')).toBeUndefined();
+  await click('授权并生成配置');
+  expect(post).toHaveBeenCalledWith(endpoint, { mode: 'read' }, expect.anything());
+});
+
+const repairGrant = scope => scope === 'follow'
+  ? { ...disabled, follow: { ...noFollow, enabled: true, mode: 'repair' } }
+  : { ...grant('repair'), follow: noFollow };
+
+it.each(['follow', 'project'])('refreshes changed %s revisions, retries a busy review and stops polling on revoke', async scope => {
   vi.useFakeTimers();
-  status = grant('repair');
+  status = repairGrant(scope);
   const refresh = vi.spyOn(editor, 'loadPendingChangesets');
   mount();
   await vi.advanceTimersByTimeAsync(3000);
   expect(refresh).toHaveBeenCalledTimes(1);
-  status = { ...status, active: true, revision: 1 };
+  if (scope === 'follow') status.follow.active = true;
+  else status.active = true;
+  status.revision = 1;
   pending = [proposal];
   refresh.mockResolvedValueOnce(false);
   await vi.advanceTimersByTimeAsync(5000);
@@ -151,7 +240,7 @@ it('refreshes only changed revisions, retries a busy review and stops polling on
   expect(root.querySelector('.connected')).toBeTruthy();
   expect(editor.pendingChangesets).toEqual(pending);
   expect(editor.lastSubmittedProposalSeq).toBe(1);
-  status = disabled;
+  status = { ...disabled, follow: noFollow };
   await vi.advanceTimersByTimeAsync(3000);
   get.mockClear();
   await vi.advanceTimersByTimeAsync(10000);
@@ -159,9 +248,9 @@ it('refreshes only changed revisions, retries a busy review and stops polling on
   expect(post).not.toHaveBeenCalled();
 });
 
-it('loads a newer published PDF after a package-only repair without replacing a concurrent or newer job', async () => {
+it.each(['follow', 'project'])('loads a newer PDF after a %s package-only repair without replacing a concurrent or newer job', async scope => {
   vi.useFakeTimers();
-  status = grant('repair');
+  status = repairGrant(scope);
   editor.compile = { ...editor.compile, status: 'failed', jobId: 7, pdfJobId: 5, pdfUrl: 'old.pdf', errors: [{ message: 'missing package' }] };
   let published = 5;
   const read = get.getMockImplementation();
@@ -184,6 +273,24 @@ it('loads a newer published PDF after a package-only repair without replacing a 
   expect(editor.compile.status).toBe('running');
   expect(editor.pdfStamp).toBe(1);
   expect(post).not.toHaveBeenCalled();
+});
+
+it('finishes a pending revision after both grants are revoked and then stops polling', async () => {
+  vi.useFakeTimers();
+  status = repairGrant('follow');
+  mount();
+  await vi.advanceTimersByTimeAsync(0);
+  const refresh = vi.spyOn(editor, 'loadPendingChangesets').mockResolvedValueOnce(false);
+  const pdf = vi.spyOn(editor, 'loadPublishedPdf');
+  status = { ...disabled, follow: noFollow, revision: 1 };
+  pending = [proposal];
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(editor.pendingChangesets).toEqual(pending);
+  expect(pdf).toHaveBeenCalledTimes(1);
+  get.mockClear();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(get).not.toHaveBeenCalled();
 });
 
 it('previews the MCP snapshot and diff without applying, then approves only the reviewed revision', async () => {
