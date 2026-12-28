@@ -162,6 +162,75 @@ it('moves the current outline between replacement, deletion and addition without
   expect(post).not.toHaveBeenCalled();
 });
 
+it('moves the caret off the previous draft when clicking a replacement or deletion widget', async () => {
+  const base = 'old\ncontext\ndeleted\ntail\n';
+  const current = 'new\ncontext\ntail\nlast\n';
+  const { view, editor, text } = await openReview(base, current);
+  view.dispatch({ selection: { anchor: current.indexOf('last') } });
+  await nextTick();
+  expect(editor.diffReview.hunkIdx).toBe(2);
+  view.contentDOM.querySelector('.cm-diff-del').click();
+  await nextTick();
+  expect(view.state.selection.main.head).toBe(0);
+  view.dispatch({ ...view.state.replaceSelection('x'), userEvent: 'input.type' });
+  await nextTick();
+  expect(text()).toBe('x' + current);
+  view.contentDOM.querySelectorAll('.cm-diff-del')[1].click();
+  await nextTick();
+  expect(editor.diffReview.hunkIdx).toBe(1);
+  view.dispatch({ ...view.state.replaceSelection('y'), userEvent: 'input.type' });
+  expect(text()).toBe('x' + current);
+});
+
+it('selects clicked review rows after a draft expands and submits only the selected deletion', async () => {
+  const base = 'head\nsame old sentence\nmiddle\nremoved\ntail\nend\n';
+  const current = 'head\nsame new sentence\nmiddle\ntail\ninsert A\ninsert B\nend\n';
+  const { editor, view, replace, decide, post, text } = await openReview(base, current);
+  const rows = selector => [...view.contentDOM.querySelectorAll(selector)];
+  expect(editor.diffReview.hunks).toHaveLength(3);
+  rows('.cm-diff-del-mark')[0].click();
+  await nextTick();
+  expect(editor.diffReview.hunkIdx).toBe(0);
+  expectCurrent(view, ['same old sentence'], ['same new sentence']);
+  await replace('same new sentence', 'draft first\ndraft second');
+
+  rows('.cm-line.cm-diff-add').at(-1).click();
+  await nextTick();
+  expect(editor.diffReview.hunkIdx).toBe(2);
+  expectCurrent(view, [], ['insert A', 'insert B']);
+  // The unchanged tail shares its start position with the deletion widget.
+  rows('.cm-line').find(line => line.textContent.endsWith('tail')).click();
+  await nextTick();
+  expect(editor.diffReview.hunkIdx).toBe(2);
+  rows('.cm-diff-del').at(-1).click();
+  await nextTick();
+  expect(editor.diffReview.hunkIdx).toBe(1);
+  expectCurrent(view, ['removed'], []);
+  expect(post).not.toHaveBeenCalled();
+  const [path, body] = await decide('保留此修改', current, base.replace('removed\n', ''));
+  expect(path).toBe(`${url}/review/hunk`);
+  expect(body).toMatchObject({ action: 'accept', current, base, revision: 7, reviewProof: 'proof-7',
+    baseFrom: 4, baseTo: 4, docFrom: 4, docTo: 3 });
+  expect(body).not.toHaveProperty('editedText');
+  expect(text()).toBe(current.replace('same new sentence', 'draft first\ndraft second'));
+  expect(editor.reviewDrafts.get(filePath).edits).toEqual({ 0: 'draft first\ndraft second\n' });
+});
+
+it('selects the last of two identical deletion widgets in a read-only document', async () => {
+  const base = 'head\nremoved\nmiddle\nremoved\n';
+  const current = 'head\nmiddle\n';
+  const { editor, view, decide } = await openReview(base, current);
+  expect(view.state.readOnly).toBe(true);
+  view.contentDOM.querySelectorAll('.cm-diff-del-widget')[1].click();
+  await nextTick();
+  expect(editor.diffReview.hunkIdx).toBe(1);
+  expectCurrent(view, ['removed'], []);
+  expect(view.contentDOM.querySelectorAll('.cm-diff-del-widget')[1].classList.contains('cm-diff-current')).toBe(true);
+  const [, body] = await decide('撤销此修改', current + 'removed\n', base);
+  expect(body).toMatchObject({ action: 'revert', current, baseFrom: 4, baseTo: 4, docFrom: 3, docTo: 2 });
+  expect(body).not.toHaveProperty('editedText');
+});
+
 it('allows edits only inside green lines, keeping unchanged lines and deleted widgets read-only', async () => {
   const current = 'head\nnew\nmiddle\ntail\ninserted\n';
   const { editor, view, root, text, replace, post } = await openReview('head\nold\nmiddle\nremoved\ntail\n', current);
