@@ -218,6 +218,7 @@ async function decide(action, row = null) {
         role="group" :aria-label="item.filePath">
         <div class="deletion-file">
           <bdi class="mono">{{ item.filePath }}</bdi>
+          <small v-if="item.externalAgent || item.externalAgents" class="muted">外部 · {{ item.externalAgent || item.externalAgents.join('、') }}</small>
           <small v-if="item.kind" class="muted">{{ item.applied ? '已' : '待' }}{{ fileReviewLabel(item.kind) }} · {{ fmtBytes(item.kind === 'add' ? item.afterBytes ?? 0 : item.beforeBytes ?? 0) }} · #{{ item.id }}</small>
           <small v-else class="muted">{{ item.applied ? '已应用' : '待应用' }} · +{{ item.adds }} −{{ item.dels }}</small>
           <small v-if="store.reviewDrafts.has(item.filePath)" class="warning">{{ item.kind || store.reviewDrafts.get(item.filePath).stale ? '请先处理手改草稿' : '含手改草稿' }}</small>
@@ -237,6 +238,7 @@ async function decide(action, row = null) {
       <section class="review-detail">
         <p v-if="store.project?.name" class="muted">项目「{{ store.project.name }}」</p>
         <strong class="review-path mono"><bdi>{{ selected.filePath }}</bdi></strong>
+        <p v-if="selected.externalAgent" class="muted">外部智能体「{{ selected.externalAgent }}」</p>
         <p v-if="selected.deleted" role="status">此文件已删除。本次打开项目期间可以恢复到原路径，已有同名文件时不会覆盖。</p>
         <template v-else>
           <p v-if="selected.applied" role="status">项目已{{ operation }}此文件。{{ selected.kind === 'add' ? '撤销将移除这个文件。' : '撤销将恢复替换前的文件。' }}</p>

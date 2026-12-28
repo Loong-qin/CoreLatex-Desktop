@@ -86,14 +86,15 @@ function waitForQueue(promise, signal) {
 // ---------- 变更集预览编译：基线 + 暂存修改 的隔离副本 ----------
 
 /** 独立复制项目树；可用时使用写时复制，预览写入不会改动正式文件。 */
-function copyPreviewTree(src, dest) {
+function copyPreviewTree(src, dest, publicOnly) {
   fs.mkdirSync(dest, { recursive: true });
   let files = 0;
   for (const entry of fs.readdirSync(src, { withFileTypes: true, encoding: 'buffer' })) {
+    if (publicOnly && (entry.name[0] === 46 || entry.name.toString().toLowerCase() === '_workspace')) continue;
     if (['.build', '.preview', '.versions', '.git'].includes(entry.name.toString())) continue;
     const s = childPathBytes(src, entry.name);
     const d = childPathBytes(dest, entry.name);
-    if (entry.isDirectory()) files += copyPreviewTree(s, d);
+    if (entry.isDirectory()) files += copyPreviewTree(s, d, publicOnly);
     else if (entry.isFile()) {
       fs.copyFileSync(s, d, fs.constants.COPYFILE_FICLONE);
       files += 1;
@@ -108,9 +109,10 @@ function copyPreviewTree(src, dest) {
  * 编译产物（.build/）均不受影响，智能体中途即可看到「改完后的真实效果」。
  * 与正式编译共用每项目串行队列，避免并发 latex 进程。
  */
-export function previewCompileProject({ project, user, engine, texVersion, staged = [], snapshotPdf = false, signal, afterCompile, fromMainDirectory = false } = {}) {
+export function previewCompileProject({ project, user, engine, texVersion, staged = [], snapshotPdf = false, signal, afterCompile, fromMainDirectory = false, publicOnly = false, beforeCompile } = {}) {
   return enqueueCompile({ project, user, kind: 'preview', signal }, async () => {
-    const result = await doPreviewCompile({ project, user, engine, texVersion, staged, signal, captureInputs: snapshotPdf, fromMainDirectory });
+    beforeCompile?.();
+    const result = await doPreviewCompile({ project, user, engine, texVersion, staged, signal, captureInputs: snapshotPdf, fromMainDirectory, publicOnly });
     const output = snapshotPdf && result.ok ? snapshotCompilePdf(result, result.pdfPath) : result;
     if (afterCompile) await afterCompile(output);
     return output;
@@ -139,7 +141,7 @@ async function startInputCapture(buildDir, base, signal, runtime, engine, cwd) {
     startedAt: await compilationInputBoundary(buildDir, { signal }) };
 }
 
-async function doPreviewCompile({ project, user, engine, texVersion, staged, signal, captureInputs, fromMainDirectory }) {
+async function doPreviewCompile({ project, user, engine, texVersion, staged, signal, captureInputs, fromMainDirectory, publicOnly }) {
   signal?.throwIfAborted();
   if (engine !== undefined && engine !== null && engine !== '' && !ENGINES.has(engine)) {
     throw new HttpError(400, '不支持的编译引擎');
@@ -152,7 +154,7 @@ async function doPreviewCompile({ project, user, engine, texVersion, staged, sig
   const copyFromScratch = () => {
     signal?.throwIfAborted();
     fs.rmSync(shadow, { recursive: true, force: true });
-    copyPreviewTree(Buffer.from(dir), Buffer.from(shadow));
+    copyPreviewTree(Buffer.from(dir), Buffer.from(shadow), publicOnly);
   };
   try { copyFromScratch(); }
   catch (error) {

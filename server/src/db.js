@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash, randomBytes } from 'node:crypto';
-import { DB_PATH, ensureDataDirs } from './config.js';
+import { DB_PATH, DESKTOP, ensureDataDirs } from './config.js';
 import { BUILTIN_STYLE_PRESETS } from './services/builtinStylePresets.js';
 
 let db = null;
@@ -380,6 +380,18 @@ CREATE INDEX IF NOT EXISTS idx_agent_runs_chat ON agent_runs(chat_id, created_at
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_active_chat ON agent_runs(chat_id)
   WHERE state IN ('running','waiting_for_user','cancelling');
 `);
+  // A desktop task owns one immutable proposal, including after review or
+  // revocation. Neither its connection secret nor a server API token is stored.
+  if (DESKTOP) d.exec(`
+    CREATE TABLE IF NOT EXISTS desktop_mcp_proposals (
+      changeset_id INTEGER PRIMARY KEY REFERENCES changesets(id) ON DELETE CASCADE,
+      grant_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      request_hash TEXT NOT NULL,
+      manual_only INTEGER NOT NULL DEFAULT 1 CHECK(manual_only = 1),
+      UNIQUE(grant_id, task_id)
+    );
+  `);
   // Process restart cannot safely replay tool side effects. Persist an explicit
   // interrupted terminal state, retaining the event log for client recovery.
   d.transaction(() => {

@@ -99,6 +99,7 @@ internal static class Install {
         foreach (var item in Items)
             if (item != "server" && item != "web" && item != @"runtime\node") RequireFile(item);
         foreach (var item in new[] { @"runtime\node\node.exe", @"server\src\desktop.mjs",
+            @"server\mcp\corelatex-mcp.mjs",
             @"server\node_modules\better-sqlite3\build\Release\better_sqlite3.node", @"web\dist\index.html" })
             RequireFile(item);
     }

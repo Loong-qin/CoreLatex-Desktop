@@ -10,13 +10,14 @@ import { useUiStore } from '../../stores/ui.js';
 import { api, fmtBytes } from '../../api.js';
 import { reviewHunksFor } from '../../lib/diffDecorations.js';
 import { buildDiffRows } from '../../lib/diffRows.js';
-import { fileReviewKind, fileReviewLabel, groupPendingChangesetFiles, reviewBatchKey } from '../../lib/changesetUtils.js';
+import { fileReviewKind, fileReviewLabel, groupPendingChangesetFiles, requiresManualReview, reviewBatchKey } from '../../lib/changesetUtils.js';
 import { useProjectContext } from '../../lib/projectContext.js';
+import { DESKTOP } from '../../lib/platform.js';
+import FilePreview from './FilePreview.vue';
 import FileReview from './FileReview.vue';
 import ReviewRowActions from './ReviewRowActions.vue';
-import { DESKTOP } from '../../lib/platform.js';
 
-const showExternalAgents = !DESKTOP;
+const emit = defineEmits(['mcp-applied']);
 const store = useEditorStore();
 const ui = useUiStore();
 const context = useProjectContext();
@@ -27,6 +28,13 @@ const operationBusy = computed(() => otherBusy.value || !!fileReview.value?.subm
 
 // 按文件聚合所有未确认变更集的修改（同文件多轮修改合并为一个审阅条目）
 const fileGroups = computed(() => groupPendingChangesetFiles(store.pendingChangesets));
+const mcpIds = computed(() => new Set(DESKTOP ? store.pendingChangesets
+  .filter(cs => cs.externalAgent === 'CoreLatex MCP' && cs.status === 'pending')
+  .map(cs => cs.id) : []));
+const draftId = ref(null);
+const draftUrl = computed(() => mcpIds.value.has(draftId.value)
+  ? `/api/projects/${encodeURIComponent(store.projectId)}/desktop-mcp/proposals/${draftId.value}/pdf` : '');
+watch([() => store.projectId, () => store.projectVersion], () => { draftId.value = null; });
 const fileReview = ref(null);
 const fileReviews = computed(() => fileGroups.value.flatMap(g => g.fileReviews));
 const reviewSize = item => item.kind === 'replace'
@@ -94,6 +102,7 @@ function resolveAll(action, group = null) {
   const groups = group ? [group] : fileGroups.value;
   const edited = groups.filter(g => g.changesetIds.length).map(g => g.filePath);
   const reverting = action === 'revert';
+  const acceptingMcp = !reverting && groups.some(g => g.proposalIds.some(id => mcpIds.value.has(id)));
   const scope = group ? `「${group.filePath}」的修改` : '全部待审修改';
   const message = (reverting ? '已撤销' : '已应用') + scope;
   return run(async () => {
@@ -107,6 +116,7 @@ function resolveAll(action, group = null) {
     }
     const done = await store.resolvePendingChangesets(action, { filePath: group?.filePath, isActive: active });
     if (done === false || !active()) return false;
+    if (acceptingMcp) emit('mcp-applied');
     if (!edited.length) return;
     if (!group || store.diffReview?.filePath === group.filePath) store.closeDiffReview();
     if (!reverting) return;
@@ -178,9 +188,10 @@ async function openProposals(g, updated = false) {
       await store.loadPendingChangesets();
       return;
     }
-    proposalReview.value.items = diffs.map(({ id, proposalRevision, binary, beforeBytes, afterBytes, before, after, reviewedContentHash }) => {
-      const externalAgent = store.pendingChangesets.find(cs => cs.id === id)?.externalAgent;
-      const target = { id, proposalRevision: proposalRevision ?? 0, externalAgent };
+    proposalReview.value.items = diffs.map(({ id, proposalRevision, binary, beforeBytes, afterBytes, before, after, reviewedContentHash, manualOnly }) => {
+      const cs = store.pendingChangesets.find(cs => cs.id === id);
+      const target = { id, proposalRevision: proposalRevision ?? 0, externalAgent: cs?.externalAgent,
+        manualOnly: manualOnly || requiresManualReview(cs) };
       return binary ? { ...target, binary, beforeBytes, afterBytes }
         : { ...target, reviewedContentHash, ...buildDiffRows(before, after) };
     });
@@ -195,6 +206,7 @@ async function openProposals(g, updated = false) {
 }
 async function resolveProposal(item, accept) {
   const request = proposalRequest;
+  const acceptingMcp = accept && mcpIds.value.has(item.id);
   const filePath = proposalReview.value.filePath;
   const submit = accept
     ? () => store.acceptChangeset(item.id, filePath, item.proposalRevision, item.reviewedContentHash)
@@ -202,6 +214,7 @@ async function resolveProposal(item, accept) {
   const ok = await run(submit, accept ? '提案已应用' : '提案已放弃', async () => {
     if (request === proposalRequest) await openPendingProposal(filePath);
   });
+  if (ok && acceptingMcp) emit('mcp-applied');
   if (!ok || request !== proposalRequest) return;
   proposalReview.value.items = proposalReview.value.items.filter((i) => i.id !== item.id);
   if (!proposalReview.value.items.length) closeProposals();
@@ -330,7 +343,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
       <span v-if="draftCount(g.filePath) && !store.reviewDrafts.get(g.filePath).stale" class="draft-note">
         手改 {{ draftCount(g.filePath) }} 处 · {{ store.reviewDraftStorageError ? '仅存于内存' : '保留后写入' }}
       </span>
-      <span v-if="showExternalAgents && g.externalAgents" class="agent-source muted" :title="g.externalAgents.join('、')">外部 · {{ g.externalAgents.join('、') }}</span>
+      <span v-if="g.externalAgents" class="agent-source muted" :title="g.externalAgents.join('、')">外部 · {{ g.externalAgents.join('、') }}</span>
       <el-tag v-for="item in g.fileReviews" :key="item.id" size="small" :type="item.kind === 'delete' ? 'danger' : 'warning'" effect="plain" class="badge">{{ item.applied ? '已' : '待' }}{{ fileReviewLabel(item.kind) }}</el-tag>
       <el-tag v-if="g.changesetIds.length" size="small" type="warning" effect="plain" class="badge">{{ g.applied ? '已应用' : g.appliedIds.length ? '部分待应用' : '待应用' }}</el-tag>
       <span v-if="!g.changesetIds.length" class="muted">{{ reviewSize(g.fileReviews[0]) }}</span>
@@ -357,7 +370,8 @@ watch(() => store.proposalReviewRequest, async (req) => {
           :disabled="operationBusy || reviewLocked" @click="store.revertCurrentHunk()">撤销此修改</el-button>
       </span>
       <el-button v-if="!g.binary && g.appliedIds.length && !reviewingFile(g)" size="small" :disabled="operationBusy" @click="openDiff(g)">{{ g.proposalIds.length ? '审查已应用' : '审查' }}</el-button>
-      <el-button v-if="!g.binary && g.proposalIds.length" size="small" type="primary" plain :disabled="operationBusy" @click="applyForInlineReview(g)">逐条审查</el-button>
+      <el-button v-if="!g.manualOnly && !g.binary && g.proposalIds.length" size="small" type="primary" plain :disabled="operationBusy" @click="applyForInlineReview(g)">逐条审查</el-button>
+      <el-button v-if="g.proposalIds.length === 1 && mcpIds.has(g.proposalIds[0])" size="small" :disabled="operationBusy" @click="draftId = g.proposalIds[0]">草稿 PDF</el-button>
       <el-button v-if="g.proposalIds.length" size="small" :disabled="operationBusy" @click="openProposals(g)">审查提案</el-button>
       <ReviewRowActions v-if="g.fileReviews.length === 1" :item="g.fileReviews[0]" :busy="operationBusy" details
         @open="fileReview.open($event)" @resolve="(action, item) => fileReview.decide(action, item)" />
@@ -372,14 +386,16 @@ watch(() => store.proposalReviewRequest, async (req) => {
     <p v-else-if="proposalReview.updated" class="muted proposal-note" role="status">提案预览已更新，请核对当前差异。</p>
     <section v-for="item in proposalReview.items" :key="item.id" class="proposal-item">
       <div class="proposal-head">
-        <span>提案 #{{ item.id }}<template v-if="showExternalAgents && item.externalAgent"> · 外部智能体「{{ item.externalAgent }}」</template></span>
+        <span>提案 #{{ item.id }}<template v-if="item.externalAgent"> · 外部智能体「{{ item.externalAgent }}」</template></span>
         <span v-if="item.binary" class="muted">二进制文件 · {{ fmtBytes(item.beforeBytes ?? 0) }} <UiIcon name="forward" /> {{ fmtBytes(item.afterBytes ?? 0) }}</span>
         <template v-else><span class="adds mono">+{{ item.adds }}</span><span class="dels mono">-{{ item.dels }}</span></template>
+        <el-button v-if="mcpIds.has(item.id)" size="small" :disabled="operationBusy" @click="draftId = item.id">草稿 PDF</el-button>
         <el-button size="small" :disabled="operationBusy" @click="resolveProposal(item, false)">放弃此提案</el-button>
-        <el-button v-if="!item.binary && !item.reviewedContentHash" size="small" type="primary" plain :disabled="operationBusy" @click="applyProposalItemForReview(item)">应用并逐条审查</el-button>
+        <el-button v-if="!item.manualOnly && !item.binary && !item.reviewedContentHash" size="small" type="primary" plain :disabled="operationBusy" @click="applyProposalItemForReview(item)">应用并逐条审查</el-button>
         <el-button type="primary" size="small" :disabled="operationBusy" @click="resolveProposal(item, true)">应用此提案</el-button>
       </div>
-      <p v-if="item.reviewedContentHash" class="muted proposal-note">这处正文也已被编辑，应用将写入下方展示的内容。</p>
+      <p v-if="item.manualOnly" class="muted proposal-note">提案尚未写入项目。请核对下方差异，再选择应用或放弃。</p>
+      <p v-else-if="item.reviewedContentHash" class="muted proposal-note">这处正文也已被编辑，应用将写入下方展示的内容。</p>
       <div v-if="!item.binary" class="proposal-diff" aria-label="提案只读差异">
         <div v-for="(row, index) in item.rows" :key="index" class="proposal-row" :class="row.type">
           <span class="line-no">{{ row.oldNo ?? '' }}</span><span class="line-no">{{ row.newNo ?? '' }}</span>
@@ -388,6 +404,14 @@ watch(() => store.proposalReviewRequest, async (req) => {
       </div>
     </section>
     <template #footer><el-button @click="closeProposals">关闭</el-button></template>
+  </DiffDialog>
+  <DiffDialog :model-value="!!draftUrl" :title="'草稿 PDF · CoreLatex MCP 提案 #' + draftId"
+    @update:model-value="!$event && (draftId = null)">
+    <p class="proposal-note muted">这是提交整份提案时的试编译快照。部分应用或修改正文后，正式编译结果可能不同。</p>
+    <div v-if="draftUrl" class="draft-pdf">
+      <FilePreview :project-id="store.projectId" path="draft.pdf" :snapshot-url="draftUrl" />
+    </div>
+    <template #footer><el-button @click="draftId = null">关闭</el-button></template>
   </DiffDialog>
   <FileReview ref="fileReview" :pending="fileReviews" :groups="fileGroups" :busy="otherBusy"
     :can-apply="canApply" :can-revert="canRevert" @resolve-all="resolveAll" @open-text="openTextDetails" />
@@ -547,6 +571,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
   color: var(--fg-dim);
 }
 .proposal-note { margin-top: 0; }
+.draft-pdf { height: min(70dvh, 1000px); }
 .proposal-path { margin-bottom: 10px; font-size: 12px; color: var(--fg-dim); overflow-wrap: anywhere; }
 .proposal-item + .proposal-item { margin-top: 18px; }
 .agent-source { max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

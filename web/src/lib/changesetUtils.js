@@ -1,5 +1,6 @@
 export const fileReviewKind = file => file?.deletion ? 'delete' : file?.fileReview;
 export const fileReviewLabel = kind => ({ add: '新增', replace: '替换', delete: '删除' })[kind] || '文件变更';
+export const requiresManualReview = cs => !!(cs?.manualOnly || cs?.externalAgent);
 
 export function matchesProposal(item, diff) {
   return fileReviewKind(diff) === item.kind && (diff.proposalRevision ?? 0) === item.proposalRevision
@@ -23,6 +24,7 @@ export function changesetFileApplied(changeset, file) {
 function reviewEntry(cs, file) {
   const kind = fileReviewKind(file);
   return { id: cs.id, filePath: file.filePath, kind, proposalRevision: cs.proposalRevision ?? 0,
+    ...(cs.externalAgent && { externalAgent: cs.externalAgent }),
     applied: kind !== 'delete' && !!(file.applied ?? cs.applied), binary: !!file.binary,
     beforeBytes: file.beforeBytes, afterBytes: file.afterBytes };
 }
@@ -50,6 +52,10 @@ export function groupPendingChangesetFiles(changesets) {
         applied: false,
         binary: false,
       };
+      if (cs.externalAgent) {
+        g.externalAgents ||= [];
+        if (!g.externalAgents.includes(cs.externalAgent)) g.externalAgents.push(cs.externalAgent);
+      }
       if (fileReviewKind(f)) {
         g.fileReviews.push(reviewEntry(cs, f));
         map.set(f.filePath, g);
@@ -61,11 +67,8 @@ export function groupPendingChangesetFiles(changesets) {
       g.adds += f.adds ?? 0;
       g.dels += f.dels ?? 0;
       g.changesetIds.push(cs.id);
-      if (cs.externalAgent) {
-        g.externalAgents ||= [];
-        if (!g.externalAgents.includes(cs.externalAgent)) g.externalAgents.push(cs.externalAgent);
-      }
       const applied = changesetFileApplied(cs, f);
+      if (!applied && requiresManualReview(cs)) g.manualOnly = true;
       g.applied = applied && !g.proposalIds.length;
       (applied ? g.appliedIds : g.proposalIds).push(cs.id);
       map.set(f.filePath, g);

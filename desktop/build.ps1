@@ -43,6 +43,8 @@ try {
         Remove-Item -LiteralPath $target.FullName -Recurse -Force
     }
     Copy-Tree '../server/src' '.build/server/src'
+    if (!(Test-Path -LiteralPath '../server/mcp/corelatex-mcp.mjs')) { throw 'Missing CoreLatex-MCP plugin' }
+    Copy-Tree '../server/mcp' '.build/server/mcp'
     Copy-Tree '../server/node_modules' '.build/server/node_modules'
     Copy-Item ../server/package.json .build/server/package.json
     & $node server-bundle.mjs

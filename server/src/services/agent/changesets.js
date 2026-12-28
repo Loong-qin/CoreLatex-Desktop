@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { diffLines, createTwoFilesPatch } from 'diff';
 import { getDb } from '../../db.js';
-import { projectDir } from '../../config.js';
+import { DESKTOP, projectDir } from '../../config.js';
 import { touchProject } from '../../access.js';
 import { assertStorageQuota } from '../../quotas.js';
 import { flushProjectRooms, reloadProjectRooms } from '../../collab.js';
@@ -48,7 +48,10 @@ function statDiff(before, after, limits) {
 function loadChangeset(db, changesetId) {
   const cs = db.prepare('SELECT * FROM changesets WHERE id = ?').get(changesetId);
   if (!cs) throw new HttpError(404, '变更集不存在');
-  if (cs.chat_id == null) {
+  if (DESKTOP && db.prepare('SELECT manual_only FROM desktop_mcp_proposals WHERE changeset_id=?').get(cs.id)?.manual_only) {
+    cs.externalAgent = 'CoreLatex MCP';
+    cs.manual_only = 1;
+  } else if (cs.chat_id == null) {
     const source = db.prepare('SELECT agent_name FROM external_proposals WHERE changeset_id = ?').get(cs.id);
     if (source) cs.externalAgent = source.agent_name;
   }
@@ -104,18 +107,22 @@ function pendingRows(db, changesetId, filePath, unappliedOnly = false) {
 }
 function diskContent(dir, row) { return currentContent(dir, row.file_path, row.content_encoding || 'utf8'); }
 
-function planProposal(dir, row, cs) {
+function planProposal(dir, row, cs, { requireOriginal = false } = {}) {
+  if (cs.manual_only && !fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
+    throw new HttpError(403, '无效的项目目录');
   const current = cs.externalAgent ? readSource(dir, row.file_path) : diskContent(dir, row);
   const before = row.before_content ?? null;
   const after = row.after_content ?? '';
+  if (requireOriginal && current !== before) throw conflictError([row.file_path]);
   if (current === before || current === after) return { row, current, content: after, overlap: false };
   if (isBinary(row) || current === null || before === null) return { row, current, content: after, overlap: true };
   return { row, current, ...mergeProposalText(before, after, current) };
 }
 
-function proposalContentHash(plan) {
+function proposalContentHash(plan, cs) {
   // Bind approval to both sides of the displayed diff, including file absence.
-  return createHash('sha256').update(JSON.stringify([plan.current, plan.content])).digest('hex');
+  const identity = cs.manual_only ? [cs.project_id, cs.id, cs.proposal_revision, plan.row.id, plan.row.file_path] : [];
+  return createHash('sha256').update(JSON.stringify([...identity, plan.current, plan.content])).digest('hex');
 }
 
 function markProposalApplied(db, plan) {
@@ -181,7 +188,7 @@ export function revisePendingChangeset({ id, projectId, chatId, files, fingerpri
   const db = getDb();
   return db.transaction(() => {
     const state = pendingChangesetState(id);
-    if (state.cs.project_id !== projectId || state.cs.chat_id !== chatId ||
+    if (state.cs.manual_only || state.cs.project_id !== projectId || state.cs.chat_id !== chatId ||
         state.fingerprint !== fingerprint || state.cs.status !== 'pending' || state.cs.applied ||
         state.rows.some(row => row.status !== 'pending' || row.applied)) {
       throw new HttpError(409, '草稿的审核状态已变化，不能覆盖已应用、保留或撤销的提案；请先完成当前审核再继续。');
@@ -211,6 +218,9 @@ export function revisePendingChangeset({ id, projectId, chatId, files, fingerpri
 export function applyChangeset(changesetId, { allOrNothing = false, filePath = undefined, expectedRevision = undefined, manual = false } = {}) {
   const db = getDb();
   const cs = loadChangeset(db, changesetId);
+  // Includes automatic delivery, recovery and the UI's apply-before-review
+  // shortcut. An MCP row can become applied only in the acceptance transaction.
+  if (cs.manual_only) throw new HttpError(409, 'MCP 提案须在「合并更改」中确认，不能先应用再审查');
   if (expectedRevision !== undefined) assertProposalRevision(cs, expectedRevision);
   flushProjectRooms(cs.project_id, { strict: true });
   const dir = projectDir(cs.project_id);
@@ -378,8 +388,13 @@ function planPendingReview(db, projectId, dir, input, action, fileReview) {
   if (action === 'revert') return { cs, row };
   if (oldestAppliedPending(db, projectId, filePath))
     throw new HttpError(409, '当前文件还有已应用的修改，请先处理原审阅：' + filePath);
-  const proposal = planProposal(dir, row, cs);
-  if (proposal.overlap) throw conflictError([filePath]);
+  // A batch decision can accept the immutable original proposal. Once the
+  // author edits the file, even a clean merge needs a fresh diff approval.
+  const reviewed = input.reviewedContentHash !== undefined;
+  const proposal = planProposal(dir, row, cs, { requireOriginal: cs.manual_only && !reviewed });
+  if (cs.manual_only) {
+    if (reviewed && input.reviewedContentHash !== proposalContentHash(proposal, cs)) throw conflictError([filePath]);
+  } else if (proposal.overlap) throw conflictError([filePath]);
   return { cs, row, proposal, write: proposalWrite(proposal) };
 }
 
@@ -642,6 +657,13 @@ export function acceptChangeset(changesetId, filePath, expectedRevision, reviewe
   const db = getDb();
   const cs = loadChangeset(db, changesetId);
   assertProposalRevision(cs, expectedRevision);
+  if (cs.manual_only) {
+    if (!filePath || !reviewedContentHash || confirmDeletion || confirmFile)
+      throw new HttpError(409, '请在「合并更改」中核对 MCP 提案后再应用');
+    resolveReviewFiles(cs.project_id, { action: 'accept', files: [],
+      proposals: [{ id: cs.id, filePath, expectedRevision, reviewedContentHash }] });
+    return getChangeset(cs.id);
+  }
   flushProjectRooms(cs.project_id, { strict: true });
   const rows = pendingRows(db, changesetId, filePath);
   if (confirmDeletion || confirmFile || rows.some(rowReviewKind)) {
@@ -657,7 +679,7 @@ export function acceptChangeset(changesetId, filePath, expectedRevision, reviewe
   const plans = rows.filter(row => !row.applied).map(row => planProposal(dir, row, cs));
   const conflicts = plans.filter(plan => {
     if (!plan.overlap && reviewedContentHash === undefined) return false;
-    return !filePath || isBinary(plan.row) || reviewedContentHash !== proposalContentHash(plan);
+    return !filePath || isBinary(plan.row) || reviewedContentHash !== proposalContentHash(plan, cs);
   });
   // 先检查全部选中文件，冲突不能导致同批其他文件被部分应用或确认。
   if (conflicts.length) throw conflictError(conflicts.map(plan => plan.row.file_path));
@@ -682,6 +704,12 @@ export function revertChangeset(changesetId, filePath, expectedRevision) {
   flushProjectRooms(cs.project_id, { strict: true });
   const dir = projectDir(cs.project_id);
   const rows = pendingRows(db, changesetId, filePath);
+  if (cs.manual_only) {
+    // Discarding an uninstalled proposal must still work when the author has
+    // moved, deleted or replaced a target with an unreadable file.
+    db.transaction(() => settleReviewDecisions(db, rows.map(row => ({ cs, row })), 'reverted'))();
+    return getChangeset(cs.id);
+  }
   // Rejecting an unapplied proposal never reads, removes or restores a file.
   // A legacy already-applied asset can be undone only against its exact bytes.
   if (rows.some(rowReviewKind) && (!filePath || rows.length !== 1))
@@ -728,6 +756,7 @@ export function getChangeset(changesetId) {
   return {
     id: cs.id,
     ...(cs.externalAgent && { externalAgent: cs.externalAgent }),
+    ...(cs.manual_only && { manualOnly: true }),
     proposalRevision: cs.proposal_revision,
     status: cs.status,
     applied: !!cs.applied,
@@ -893,10 +922,11 @@ export function getFileDiff(changesetId, filePath) {
     const plan = planProposal(projectDir(cs.project_id), r, cs);
     before = plan.current ?? '';
     after = plan.content;
-    if (plan.overlap) reviewedContentHash = proposalContentHash(plan);
+    if (plan.overlap || cs.manual_only) reviewedContentHash = proposalContentHash(plan, cs);
   }
   return {
     proposalRevision: r.proposal_revision,
+    ...(cs.manual_only && { manualOnly: true }),
     ...(reviewedContentHash && { reviewedContentHash }),
     before,
     after,

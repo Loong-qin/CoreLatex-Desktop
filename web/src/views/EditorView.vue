@@ -31,6 +31,7 @@
         </span>
       </span>
       <div class="grow"></div>
+      <DesktopMcp v-if="DESKTOP && store.project" :key="store.projectId" />
       <DesktopCompileSettings v-if="DESKTOP && store.projectId"
         :preview-visible="rightShown && store.rightTab === 'pdf'"
         @open-preview="showCompilePreview" @compile="onSaveCompile(true)" />
@@ -117,7 +118,7 @@
       <!-- 中央编辑区：右缘概览条（兼滚动条）标注审阅块/错误警告/选中词/光标与视口位置 -->
       <section class="center" :inert="overlayVisible ? true : null">
         <EditorToolbar />
-        <div class="review-region"><ChangesetBar /></div>
+        <div class="review-region"><ChangesetBar @mcp-applied="compileAfterMcpReview" /></div>
         <div class="editor-host">
           <div class="editor-surface">
             <VisualView v-if="store.viewMode === 'visual'" />
@@ -167,6 +168,7 @@ import SearchPanel from '../components/editor/SearchPanel.vue';
 import AgentPanel from '../components/editor/AgentPanel.vue';
 import EditorToolbar from '../components/editor/EditorToolbar.vue';
 import DesktopCompileSettings from '../components/editor/DesktopCompileSettings.vue';
+import DesktopMcp from '../components/editor/DesktopMcp.vue';
 import DesktopPythonPackages from '../components/editor/DesktopPythonPackages.vue';
 import ChangesetBar from '../components/editor/ChangesetBar.vue';
 import CodeEditor from '../components/editor/CodeEditor.vue';
@@ -536,6 +538,12 @@ function resetSidePanes() {
   sideMidPct.value = 25;
   localStorage.setItem('corelatex.sideTopPct', '45');
   localStorage.setItem('corelatex.sideMidPct', '25');
+}
+
+function compileAfterMcpReview() {
+  if (!isCurrentView() || store.readOnly || !desktopTex?.ready.value || store.compileSettingsSaving || store.compile.status === 'running') return;
+  // The normal preview and diagnostics display the result without opening a drawer.
+  store.compileProject().catch(() => {});
 }
 
 // Ctrl/Cmd+S：协同已实时落盘，这里触发编译（服务端会先 flush 防抖中的变更）

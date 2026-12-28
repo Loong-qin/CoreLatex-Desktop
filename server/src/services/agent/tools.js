@@ -204,6 +204,13 @@ async function compilationFingerprint(ctx, staged, signal, selectedSettings) {
   }
   return UNSTABLE_FINGERPRINT;
 }
+
+// Failed compilations have no successful recorder proof. Only allow package
+// resolution while the inputs that produced this diagnostic are unchanged.
+export async function matchDesktopCompileInput(ctx, inputKey) {
+  const stamp = await compilationFingerprint(ctx, stageSnapshot(ctx), ctx.signal);
+  return inputKey && stamp?.key === inputKey && stamp.stillCurrent() ? stamp.stillCurrent : null;
+}
 async function collectCompilationFingerprint(ctx, staged, signal, selectedSettings) {
   try {
     signal?.throwIfAborted();
@@ -1455,7 +1462,8 @@ const TOOL_IMPLS = {
         if (!entry) {
           const previewMode = !!(staged.length || ctx.agentConfig?.confirmBeforeApply);
           const result = previewMode
-            ? await previewCompileProject({ project, user, staged, snapshotPdf: true, signal })
+            ? await previewCompileProject({ project, user, staged, snapshotPdf: true, signal,
+              publicOnly: !!ctx.mcpAccess, beforeCompile: ctx.mcpAccess })
             : await compileProject({ project, user, snapshotPdf: true, signal });
           snapshotDir = result.snapshotDir;
           const ok = previewMode ? result.ok : result.status === 'success';
@@ -1480,6 +1488,8 @@ const TOOL_IMPLS = {
         }
         if (entry.error) return { error: entry.error + (reused ? '\n复用本轮相同输入版本的编译失败诊断，未重新编译。' : '') };
         if (!pdfPath || !fs.existsSync(pdfPath)) return { error: '编译成功但未找到 PDF 文件' };
+        if (ctx.mcpAccess && ctx.presentation) ctx.presentation.mcpPdfPath = pdfPath;
+        if (ctx.mcpAccess && !input.pages) return { text: '草稿编译通过。' };
         const buildDir = path.dirname(pdfPath);
 
         let totalPages = entry.totalPages || 0;
@@ -1619,7 +1629,10 @@ const TOOL_IMPLS = {
               if (success) cache.proof = { key: initial.key, previewMode, formalOnly, complete: proved,
                 manifest: manifest?.complete ? manifest : null };
               if (success && proved && evidence) evidence.inputsCurrent = true;
-              if (key && (!success || proved)) {
+              // Retain a validated MCP snapshot for review even for dynamic TeX.
+              // A null key still prevents reusing it for later compiler calls.
+              if (ctx.mcpAccess && evidence) evidence.inputKey = initial.key;
+              if ((key && (!success || proved)) || (ctx.mcpAccess && success && proved)) {
                 if (!reused) { retireCompilationEntry(cache); cache.entry = entry; entry.retired = false; }
               }
             }

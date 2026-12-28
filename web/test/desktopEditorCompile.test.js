@@ -27,7 +27,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it.each([false, true])('opens a project and checks its runtime before compiling (installed=%s)', async installed => {
+async function openProject(installed) {
   const engines = installed ? ['pdflatex'] : [];
   const runtime = { version: 'system', enabled: true, installed, available: installed, downloadable: true, engines };
   const project = { publicId: 'example', name: 'Project', texVersion: 'system' };
@@ -46,6 +46,8 @@ it.each([false, true])('opens a project and checks its runtime before compiling 
   const post = vi.spyOn(api, 'post').mockResolvedValue({});
   vi.spyOn(api, 'get').mockImplementation(async path => {
     if (path === '/api/projects/example?summary=1') return { project, myRole: 'owner' };
+    if (path === '/api/projects/example/desktop-mcp') return { enabled: false, mode: null, active: false, revision: 0 };
+    if (path === '/api/projects/example/tree?excludeWorkspace=1') return { tree: [] };
     if (path === '/api/tex/runtimes') return { desktop: { engines }, versions: [runtime] };
     return {};
   });
@@ -54,6 +56,11 @@ it.each([false, true])('opens a project and checks its runtime before compiling 
   for (const icon of [DataAnalysis, Memo, TrendCharts]) app.component(icon.name, icon);
   app.mount(root);
   await vi.waitFor(() => expect(root.querySelector('.desktop-compile-run')).toBeTruthy());
+  return { editor, root, compile, toast, post };
+}
+
+it.each([false, true])('opens a project and checks its runtime before compiling (installed=%s)', async installed => {
+  const { editor, root, compile, toast, post } = await openProject(installed);
   expect(editor.project.name).toBe('Project');
   expect(compile).toHaveBeenCalledTimes(installed ? 1 : 0);
   root.querySelector('.desktop-compile-run').click();
@@ -66,4 +73,21 @@ it.each([false, true])('opens a project and checks its runtime before compiling 
     expect(toast).toHaveBeenCalledWith(expect.stringContaining('TeX Live'), 'warn');
   }
   expect(post).not.toHaveBeenCalled();
+});
+
+it.each(['ready', 'busy', 'missing'])('compiles once after batch approval only if the editor can compile (%s)', async runtime => {
+  const { editor, root, compile, post } = await openProject(runtime !== 'missing');
+  expect(root.querySelector('.topbar .mcp-trigger')?.textContent).toContain('MCP 插件');
+  compile.mockClear();
+  if (runtime === 'busy') editor.compile.status = 'running';
+  editor.pendingChangesets = [{ id: 9, externalAgent: 'CoreLatex MCP', status: 'pending', manualOnly: true, applied: false,
+    files: [{ filePath: 'main.tex', status: 'pending', applied: false }, { filePath: 'refs.bib', status: 'pending', applied: false }] }];
+  post.mockImplementationOnce(async (_, { proposals }) => ({ changesets: [],
+    proposalResults: proposals.map(item => ({ ...item, status: 'accepted' })) }));
+  await nextTick();
+  const apply = [...root.querySelectorAll('.cs-head button')].find(button => button.textContent.trim() === '全部应用');
+  apply.click();
+  await vi.waitFor(() => expect(root.querySelector('.cs-head')).toBeNull());
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(compile).toHaveBeenCalledTimes(runtime === 'ready' ? 1 : 0);
 });

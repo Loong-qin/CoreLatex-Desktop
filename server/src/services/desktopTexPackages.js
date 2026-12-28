@@ -159,7 +159,8 @@ export async function listDesktopPackages(version, query = '') {
   const matches = [...entries.values()].map(pkg => ({ pkg, rank: score(pkg) }))
     .filter(row => row.rank < 5).sort((a, b) => a.rank - b.rank || a.pkg.name.localeCompare(b.pkg.name));
   return { ...response, total: matches.length, repository,
-    results: matches.slice(0, 100).map(({ pkg }) => describe(local.get(pkg.name) || pkg)) };
+    results: matches.slice(0, 100).map(({ pkg }) => ({ ...describe(local.get(pkg.name) || pkg),
+      providesFile: !!pkg.files?.some(file => path.posix.basename(file).toLowerCase() === term) })) };
 }
 
 function planInstall(requested, local, entries) {

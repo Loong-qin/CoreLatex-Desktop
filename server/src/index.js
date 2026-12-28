@@ -5,6 +5,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { PORT, HOST, ensureDataDirs, DATA_DIR, DESKTOP } from './config.js';
 import { desktopSession, mountDesktop } from './desktop.js';
+import { mountDesktopMcp } from './desktopMcp.js';
 import { getDb } from './db.js';
 import { initializeMaintenanceProcess, beginShutdown, maintenanceStatus } from './services/maintenance.js';
 import { requireAuth } from './auth.js';
@@ -39,7 +40,10 @@ let shutdownRequested = false;
 
 export function createApp(session) {
   const app = express();
-  if (DESKTOP) mountDesktop(app, session);
+  if (DESKTOP) {
+    mountDesktop(app, session);
+    app.locals.closeMcp = mountDesktopMcp(app, session.user);
+  }
   app.get('/api/health', (_req, res) => res.json({ ok: true, name: 'CoreLatex', maintenanceProtocol: 1, shuttingDown: shutdownRequested }));
   app.use((_req, res, next) => shutdownRequested
     ? res.status(503).json({ error: '服务正在安全重启，请稍后重试。' }) : next());
@@ -94,6 +98,7 @@ export function startServer(port = PORT, host = HOST, session) {
   migratePendingReviews();
   const app = createApp(session);
   const server = http.createServer(app);
+  if (DESKTOP) server.once('close', app.locals.closeMcp);
   if (!DESKTOP) setupCollab(server);
   server.listen(port, DESKTOP ? '127.0.0.1' : host);
   return server;

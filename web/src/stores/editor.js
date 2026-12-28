@@ -8,7 +8,7 @@ import { useProjectContext } from '../lib/projectContext.js';
 import { computeInlineDiff } from '../lib/diffDecorations.js';
 import { reviewDraftText } from '../lib/editableReview.js';
 import { loadReviewDrafts, saveReviewDrafts, matchesReviewDraft, reviewEdits, remainingReviewDraft } from '../lib/reviewDrafts.js';
-import { changesetFileApplied, fileReviewKind, groupPendingChangesetFiles, pendingFileReview } from '../lib/changesetUtils.js';
+import { changesetFileApplied, fileReviewKind, groupPendingChangesetFiles, pendingFileReview, requiresManualReview } from '../lib/changesetUtils.js';
 import { planReview, prepareReviewBatch, submitReviewBatch } from '../lib/reviewBatch.js';
 
 const COMPILE_SETTINGS_TIMEOUT_MS = 30 * 1000;
@@ -718,13 +718,26 @@ const editorOptions = {
         throw error;
       } finally { clearTimeout(deadline); }
     },
-    async loadPublishedPdf() {
+    async loadPublishedPdf({ refresh = false } = {}) {
       const { projectId, projectVersion, pdfStamp } = this;
-      if (!projectId || this.compile.pdfUrl) return;
+      if (!projectId || (!refresh && this.compile.pdfUrl)) return;
       try {
-        const r = await api.get(`/api/projects/${projectId}/compile/output`);
+        const r = await api.get(`/api/projects/${projectId}/compile/output`, { cache: 'no-store' });
         if (!this.isCurrentProject(projectId, projectVersion) || this.pdfStamp !== pdfStamp
-            || this.compile.pdfUrl || !r?.pdfUrl) return;
+            || (!refresh && this.compile.pdfUrl) || !r?.pdfUrl) return;
+        if (refresh) {
+          // A draft-only compile never publishes a job. Preserve diagnostics
+          // from a newer failed job and leave an in-flight local build alone.
+          const id = r.pdfJobId;
+          if (!Number.isSafeInteger(id) || this.compile.status === 'running' ||
+              id <= (this.compile.jobId || 0) || id <= (Number(this.compile.pdfJobId) || 0)) return;
+          this.compile = { status: 'success', jobId: id, pdfJobId: id, pdfUrl: r.pdfUrl,
+            engine: '', texVersion: '', durationMs: 0, errors: [], warnings: [],
+            logUrl: `/api/projects/${projectId}/log?jobId=${id}` };
+          this.logContent = '';
+          if (this.rightTab === 'log') void this.loadLog();
+          this.versionsStamp++;
+        }
         this.compile.pdfUrl = r.pdfUrl;
         this.compile.pdfJobId = r.pdfJobId ?? null;
         this.pdfStamp++;
@@ -968,7 +981,10 @@ const editorOptions = {
     },
     async applyProposalForReview(ids, filePath, expectedRevisions = null) {
       const list = Array.isArray(ids) ? ids : [ids];
-      if (!list.length || list.some(id => pendingFileReview(this.pendingChangesets, id, filePath))) return false;
+      if (!list.length || list.some(id => {
+        const cs = this.pendingChangesets.find(entry => String(entry.id) === String(id));
+        return !cs || requiresManualReview(cs) || pendingFileReview([cs], id, filePath);
+      })) return false;
       const token = this._beginReviewMutation();
       if (!token) return false;
       const { projectId, projectVersion } = this;
@@ -1046,7 +1062,11 @@ const editorOptions = {
       // A targeted proposal already has its own diff and conflict handling.
       if (options.filePath && !plan.text.length && plan.proposals.length === 1) {
         const { id, filePath, expectedRevision } = plan.proposals[0];
-        return this._resolveSingleChangeset(action, id, filePath, expectedRevision, { isActive: options.isActive });
+        // External approvals without a displayed diff use the same baseline
+        // check as “全部应用”. A conflict reopens the preview for explicit review.
+        if (action !== 'accept' || !requiresManualReview(this.pendingChangesets.find(cs => cs.id === id))) {
+          return this._resolveSingleChangeset(action, id, filePath, expectedRevision, { isActive: options.isActive });
+        }
       }
       const token = this._beginReviewMutation();
       if (!token) return false;
