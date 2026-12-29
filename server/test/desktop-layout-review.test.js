@@ -86,6 +86,11 @@ test('a vision turn must see the rest of the current PDF before finishing a layo
     ],
   });
   assert.equal(images(requests[1]).length, 3);
+  const instructions = JSON.stringify(requests[0].filter(m => m.role === 'system'));
+  assert.match(instructions, /两幅图和两段图题.*整页浮动图/);
+  assert.match(instructions, /本任务已载入的暂存修改/);
+  assert.match(instructions, /作者指定的整页图版/);
+  assert.match(JSON.stringify(requests[1].filter(m => m.role === 'tool')), /图题不算.*相邻页/);
   assert.match(JSON.stringify(requests[2].filter(m => m.role === 'user')), /第 7 页起/);
   assert.equal(images(requests[3]).length, 1, 'old batches should not be sent again');
   assert.match(images(requests[3])[0].image_url.url, /^data:image\/png;base64,/);
@@ -111,6 +116,7 @@ test('editing a table and previewing page 11 still requires the model to receive
   assert.equal(images(requests[3]).length, 1);
   assert.match(images(requests[3])[0].image_url.url, /^data:image\/jpeg;base64,/);
   assert.match(JSON.stringify(requests[3].filter(m => m.role === 'tool')), /共 21 页.*第 11 页/s);
+  assert.match(JSON.stringify(requests[3].filter(m => m.role === 'tool')), /实质解读段/);
   assert.match(JSON.stringify(requests[4].filter(m => m.role === 'user')), /overviewFrom:1\}/);
   const sheets = images(requests[5]).map(p => p.image_url.url).filter(url => url.startsWith('data:image/png;base64,'));
   assert.equal(new Set(sheets).size, 2);

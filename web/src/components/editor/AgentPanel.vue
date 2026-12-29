@@ -51,6 +51,9 @@ const STARTER_PROMPTS = [
   { label: '梳理结构与要点', text: '请梳理当前论文的章节结构、核心论点与方法脉络，指出论证薄弱或需要补充支撑的段落。' },
   { label: '核对审稿意见', text: '请帮我核对当前稿件对已有审稿意见与批注的落实情况，列出已落实项与待补项。' },
 ];
+const LAYOUT_PROMPT = '请检查当前项目的最新草稿和编译预览，优化排版。优先处理图表独占整页且没有正文、留白过多和分页不当的问题。' +
+  '遵循原有模板，只做必要的局部调整，保留原文和数据，确保图表清晰可读。若确需改写正文，请先征得我的同意。' +
+  '调整后请试编译，逐页复核预览，再提交修改供我审查。';
 
 function onNavigateToFile({ path, line } = {}) {
   if (!path) return;
@@ -312,6 +315,30 @@ const liveTimeline = computed(() => buildTimeline({ steps: agent.liveSteps }));
 const liveGraph = computed(() => workflowForSteps(agent.liveSteps, agent.runState));
 // Local detail popovers close when their timeline is hidden or deactivated.
 const timelineActive = computed(() => panelActive.value && (!store.sidebar || store.sidebar === 'agent'));
+const sendingLayout = ref(false);
+const layoutReady = computed(() => DESKTOP && timelineActive.value && !!store.projectId && agent.projectId === store.projectId &&
+  (!projectContext?.projectId || projectContext.projectId === store.projectId) && agent.activeChatId != null && agent.modelReady &&
+  !store.editingLocked && store.myRole !== 'viewer' && !store.reviewBusy && !store.diffReview?.busy &&
+  store.compile.status !== 'running' && !store.compileSettingsSaving && !agent.streaming && !agent.pendingQuestion &&
+  !agent.chatSwitching && !agent.resetting && !agent.compacting && !agent.cancelling && !agent.sendingInput);
+
+async function optimizeLayout() {
+  if (sendingLayout.value || !layoutReady.value) return;
+  const { projectId, projectVersion } = store;
+  const { activeChatId } = agent;
+  const isActive = () => !panelDisposed && layoutReady.value && store.isCurrentProject(projectId, projectVersion) &&
+    agent.activeChatId === activeChatId;
+  sendingLayout.value = true;
+  try {
+    // 独立发送，不取用或清空输入框草稿、附件和选区。
+    await agent.sendMessage(projectId, LAYOUT_PROMPT, { currentFile: store.project?.mainFile || store.activeFile, isActive });
+  } catch (error) {
+    if (isActive()) ui.error(error.message || '发送排版请求失败，请重试。');
+  } finally {
+    sendingLayout.value = false;
+  }
+}
+
 const compactContextDisabledReason = computed(() => store.readOnly ? '只读项目无法手动压缩。' : agent.compactContextDisabledReason);
 watch(timelineActive, (active) => {
   if (DESKTOP && active && settingsState.value === 'error') return void readSettings();
@@ -878,6 +905,10 @@ async function send() {
               <svg viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
             </button>
             <input ref="fileInput" type="file" multiple hidden @change="onPickFiles" />
+            <el-button v-if="DESKTOP && !store.readOnly && store.myRole !== 'viewer' && !agent.streaming"
+              class="optimize-layout" type="primary" plain size="small" :disabled="sendingLayout || !layoutReady"
+              title="让智能体按模板优化图表、留白和分页，试编译后交你审查。不会发送输入框里的文字或附件。"
+              @click="optimizeLayout">优化排版</el-button>
             <span class="composer-hint" title="Enter 发送，Shift + Enter 换行">Enter 发送</span>
             <div class="composer-submit">
               <AgentContextUsage :usage="agent.currentContextUsage" :active="timelineActive"
@@ -1071,6 +1102,9 @@ async function send() {
 @keyframes jump-in {
   from { opacity: 0; transform: translateX(-50%) translateY(4px); }
   to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+@container agent-panel (max-width: 350px) {
+  .optimize-layout + .composer-hint { display: none; }
 }
 @container agent-panel (max-width: 270px) {
   .composer-hint { display: none; }

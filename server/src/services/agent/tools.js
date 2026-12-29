@@ -404,7 +404,7 @@ export function getToolDefinitions() {
         script: str('脚本相对路径，例如 scripts/render.py'),
         args: str('可选：传给脚本的命令行参数'),
       }, ['skill', 'script'])),
-    fn('compile_and_preview', '编译当前稿件。改稿后除局部核对外，必须省略 pages 检查最终稿全文拼图，每次最多 3 张，按提示续看至文末。指定 pages 细看修改页或疑点。同版本可复用编译，实际编译计入时长配额。',
+    fn('compile_and_preview', '编译当前稿件及本任务的暂存修改，可在审核前看草稿。改稿后省略 pages 检查全文拼图，每次最多 3 张，续看至文末。指定 pages 细看修改页、疑似纯图表页及相邻页。同版本可复用编译，实际编译计入时长配额。',
       obj({
         pages: str('省略或 "all" 看拼图。仅精查时指定 "3"、"2-4" 或 "1,3,5"，一次最多 8 页。'),
         pagesPerSheet: { type: 'integer', minimum: 2, maximum: 32, description: '每张拼图的最大页数。由你按文档长度和版面密度选择，常规 16，密集图表或双栏可用 6–12，长文粗看可用 24–32。无需询问用户。' },
@@ -1548,7 +1548,7 @@ const TOOL_IMPLS = {
             overview.nextPage && ctx.vision !== false ? `看完本批再调用 compile_and_preview({overviewFrom:${overview.nextPage},pagesPerSheet:${pagesPerSheet}})。` : '',
             overview.sparsePages.length ? '疑似大块留白页：' + overview.sparsePages.join('、') + '。需结合版面确认，注意自然收尾。' : '',
             columnGapHint(overview.columnGaps),
-            '逐页查图表独占、异常留白、错位和越界。双栏须分别检查左右栏末行，忽略页眉页脚、页码和分隔线。即使没有提示也要目检。用 pages 细看疑点及相邻页。仅报告实际看到的范围，未覆盖页标为待核验。',
+            '逐页查图表独占、异常留白、错位和越界。即使多幅图表填满版面，也要找出解读正文，图题不算。用 pages 细看疑点及相邻页，在授权范围内调整后复编。双栏分别核对末行，忽略页眉页脚和分隔线。仅报告实际看到的范围。',
           ].filter(Boolean).join('\n');
           return { text, images };
         }
@@ -1617,7 +1617,7 @@ const TOOL_IMPLS = {
           `以下为第 ${images.map(i => i.page).join('、')} 页的渲染图像（按顺序对应，渲染精度 ${dpi} DPI）。`,
           droppedPages.length ? `注意：第 ${droppedPages.join('、')} 页因单次图像总量达上限未随本次返回，需要查看请降低 dpi 后分页调用。` : '',
           columnGapHint(columnGaps),
-          '双栏分别核对左、右栏最后一行与版心下边界。页脚、页码和横线不计入正文。一栏到底不能证明另一栏排满。',
+          '含图表时，核对同页是否有实质解读段。若只有图表与题注，追查相邻页的讨论段和对应浮动块。双栏分别核对末行与版心下边界，页脚、页码和横线不计入正文。',
           totalPages === 1 ? '检查该页图表、留白、溢出和断行。' : '这是局部细看。改稿后还须核验该版本全文布局。若尚未查看拼图，请省略 pages 调用并核对至文末。',
         ].filter(Boolean).join('\n');
         if (ctx.presentation) ctx.presentation.compile = { ...compileMeta, totalPages, pages: images.map(i => i.page), dpi, droppedPages, columnGaps, renderedFromCache: reused && renderedFromCache };

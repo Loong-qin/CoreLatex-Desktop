@@ -63,7 +63,7 @@ export const WORKFLOW_GRAPH_PROMPT = '## 标准工作流程（始终启用）\n'
   '直接解答可以直接回答。执行委托时读取必要的当前内容、执行并核验，无需规划工具。\n' +
   '复用当前且仍可见的读取结果。编辑正文仅修改已读范围，覆盖前读全。文本草稿冲突时分别核对 read_file 的默认视图和 view="project"，用 write_file 的 rebase 参数合并并保留用户修改。\n' +
   '来源核查需要实际原文，本地原始资料可用 read_file({path,purpose:"source"}) 读取。候选摘要和稿件本身只用于定位待核实的主张。\n' +
-  '本轮正式排版文件有净改动时，既核对修改位置，又必须检查最终稿的全文布局，即使只改一个数字。用 compile_and_preview 省略 pages，按需选 pagesPerSheet，逐批看完全文拼图；用 pages 细看修改页或疑点。再次改稿后按新版本复查。同版本换页可复用编译。任务范围允许改稿时，根据真实源码错误修正并复查。只读诊断报告实际结果。配额、服务或预览问题如实说明。相同输入反复失败时停止重试。';
+  '本轮改稿后核对修改位置和最新草稿全文布局，即使只改一个数字。用 compile_and_preview 省略 pages，按需选 pagesPerSheet，逐批看完全文拼图。用 pages 细看修改页或疑点。排版任务发现图表独占整页时，追查解读段和浮动位置，尝试授权范围内的局部调整，复编后按图号复查。仅有编译成功或拼图已送达，不能说明版面问题已解决。同版本换页可复用编译。只读诊断报告实际结果。配额、服务或预览问题如实说明。相同输入反复失败时停止重试。';
 
 // A per-run controller: it authorizes tool ordering and decides whether the
 // model may finalize. Snapshots are projections of these gates, not a separate

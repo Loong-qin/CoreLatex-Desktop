@@ -640,7 +640,7 @@ export const streamActions = {
     return this._requestCancellation(stream);
   },
 
-  async sendMessage(projectId, text, { currentFile, currentContent, manuscriptFocus, selection, attachments, reviewId } = {}) {
+  async sendMessage(projectId, text, { currentFile, currentContent, manuscriptFocus, selection, attachments, reviewId, isActive } = {}) {
     const ui = uiFor(this);
     const msg = String(text ?? '').trim();
     const hasAtts = !!(attachments?.images?.length || attachments?.files?.length);
@@ -656,7 +656,8 @@ export const streamActions = {
       }
     }
     const model = preparation.takeModel();
-    if (!model) return false;
+    // A panel action may no longer belong to the visible chat after a file save.
+    if (!model || (isActive && !isActive())) return false;
     let stream;
     let optimisticId = null;
     try {

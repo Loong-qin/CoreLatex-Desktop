@@ -50,6 +50,9 @@ test('each desktop tool has a matching schema and is reachable under matching pe
   assert.equal(info.permissions.tools.length, 34);
   assert.equal(info.permissions.tools.includes('install_font'), false);
   assert.ok(info.rules.some(line => line.includes('pages=all')));
+  assert.match(info.rules.join('\n'), /省略 pages 只编译/);
+  assert.match(info.rules.join('\n'), /正文默认避免图表独占整页/);
+  assert.match(info.rules.join('\n'), /按图号重新定位/);
 });
 
 test('the pipe respects older grants, intent and live script/network settings', async t => {
