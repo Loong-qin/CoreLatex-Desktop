@@ -319,6 +319,11 @@ test('desktop MCP follows the workspace only when starting a task', {
     assert.equal(review.state, 'review_ready');
     assert.equal(fs.readFileSync(project.file, 'utf8'), project.source);
     assert.equal(fs.readFileSync(a.file, 'utf8'), a.source);
-    controller.abort();
+    // The Windows host may wait for the backend before disposing the WebView.
+    // Closing MCP must therefore finish the response even with a live reader.
+    server.closeMcp();
+    // readLine still has the empty SSE separator after the last data frame.
+    for await (const line of events) assert.ok(!line || line.startsWith(':'));
+    await api(entry + 'requests', 'GET', undefined, 503);
   });
 });

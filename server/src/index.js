@@ -98,7 +98,10 @@ export function startServer(port = PORT, host = HOST, session) {
   migratePendingReviews();
   const app = createApp(session);
   const server = http.createServer(app);
-  if (DESKTOP) server.once('close', app.locals.closeMcp);
+  if (DESKTOP) {
+    server.closeMcp = app.locals.closeMcp;
+    server.once('close', server.closeMcp);
+  }
   if (!DESKTOP) setupCollab(server);
   server.listen(port, DESKTOP ? '127.0.0.1' : host);
   return server;
@@ -148,6 +151,9 @@ if (isMain) {
       return;
     }
     closing = true;
+    // The WebView can stay alive until the host has joined this process.
+    // End its editor event stream before HTTP waits for active responses.
+    server.closeMcp?.();
     // Only already-flushed WebSockets may be terminated if a peer does not
     // acknowledge its close frame. Active HTTP responses finish normally.
     const closePeers = setTimeout(() => { for (const socket of sockets) socket.terminate(); }, 1000);

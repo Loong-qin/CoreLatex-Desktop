@@ -8,7 +8,7 @@ import { sourceTarget } from './externalFiles.js';
 // is included in the workspace heartbeat, persisted, or replayed after reconnect.
 export function mountMcpEditor(app, workspace, ErrorType) {
   const pending = new Map();
-  let stream;
+  let stream, closed = false;
   const unavailable = () => new ErrorType('EDITOR_UNAVAILABLE',
     '请在桌面版切回当前任务锁定的项目，打开源码编辑器并重新获取选区。');
   function close() {
@@ -18,6 +18,7 @@ export function mountMcpEditor(app, workspace, ErrorType) {
     if (old && !old.destroyed) old.end();
   }
   app.get('/api/desktop/mcp/editor/requests', (_req, res) => {
+    if (closed) return res.sendStatus(503);
     close();
     stream = res;
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
@@ -64,7 +65,7 @@ export function mountMcpEditor(app, workspace, ErrorType) {
       stream.write('data: ' + JSON.stringify({ requestId, ...editor, ...options }) + '\n\n');
     });
   }
-  return { request, close };
+  return { request, shutdown() { closed = true; close(); } };
 }
 
 // Copy only requested fields. Never spread renderer objects into a tool result.

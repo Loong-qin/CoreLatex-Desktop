@@ -38,7 +38,7 @@ export async function sendCancellableJson(res, getResult) {
 const RESERVED = new Set(['.build', '.versions', '.git', '.preview']);
 const TEXT_EXTS = new Set([
   '.tex', '.bib', '.sty', '.cls', '.txt', '.md', '.bibtex', '.bst', '.cfg',
-  '.def', '.clo', '.json', '.xml', '.csv', '.tsv', '.py', '.m', '.r',
+  '.def', '.clo', '.json', '.xml', '.yaml', '.yml', '.csv', '.tsv', '.py', '.m', '.r',
   '.sh', '.c', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.html', '.css',
   '.log', '.aux', '.bbl', '.blg', '.toc', '.out', '.gls', '.ist', '.latexmkrc',
 ]);

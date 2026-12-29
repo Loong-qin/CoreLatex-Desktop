@@ -249,5 +249,10 @@ export function mountDesktopMcp(app, user) {
       res.set('Cache-Control', 'no-store').json({ ...status(project.id), config });
     } finally { updating.delete(id); }
   }));
-  return () => { closed = true; editor.close(); for (const id of grants.keys()) stop(id); };
+  return () => {
+    if (closed) return;
+    closed = true;
+    editor.shutdown();
+    for (const id of grants.keys()) stop(id);
+  };
 }
