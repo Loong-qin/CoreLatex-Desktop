@@ -1,5 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,7 +47,7 @@ test('each desktop tool has a matching schema and is reachable under matching pe
     for (const key of Object.keys(fn.parameters.properties)) assert.ok(plugin.inputSchema.properties[key], fn.name + '.' + key);
   }
   assert.deepEqual(new Set(info.permissions.tools), new Set(tools.map(tool => tool.name)));
-  assert.equal(info.permissions.tools.length, 33);
+  assert.equal(info.permissions.tools.length, 34);
   assert.equal(info.permissions.tools.includes('install_font'), false);
   assert.ok(info.rules.some(line => line.includes('pages=all')));
 });
@@ -112,6 +113,96 @@ test('MCP plans and merges disjoint external branches without paying for an inte
   assert.deepEqual((await call('run_agent_graph', { phase: 'all' })).reports, []);
   await call('plan_task_graph', { scenario: 'edit', summary: 'Review edits', agents: ['reviewer'] });
   await assert.rejects(call('run_agent_graph', { phase: 'review' }), /模型/);
+});
+
+const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+const asset = 'figs/图 6.png';
+const sha = data => createHash('sha256').update(data).digest('hex');
+const begin = (call, data = picture, extra = {}) =>
+  call('import_asset', { targetPath: asset, sha256: sha(data), ...extra });
+const send = (call, { uploadId }, data = picture, extra = {}) => call('import_asset_chunk',
+  { uploadId, offset: 0, total: data.length, dataBase64: data.toString('base64'), ...extra });
+
+test('MCP asset protocol is private to a single extended repair task and accepts no local path', async t => {
+  for (const [options, code] of [[{ extended: false }, 'EXTENDED_REQUIRED'], [{ intent: 'read' }, 'READ_ONLY']]) {
+    const { info, call } = await fixture(t, options);
+    assert.equal(info.permissions.tools.includes('import_asset'), false);
+    await assert.rejects(begin(call), { code });
+    await assert.rejects(send(call, { uploadId: 'x' }), { code });
+  }
+  const { call, info } = await fixture(t);
+  const second = await fixture(t);
+  assert(!info.permissions.tools.includes('import_asset_chunk'));
+  for (const targetPath of ['../file.png', 'figs/.hidden/p.png', 'figs\\p.png', 'x.tex', '_workspace/x.png',
+    'C:/x.png', 'figs/NUL.jpg', 'figs/img.pdf:stream.jpg', 'responseletter.pdf'])
+    await assert.rejects(begin(call, picture, { targetPath }));
+  await assert.rejects(begin(call, picture, { localPath: 'C:/file.png' }), { code: 'INVALID_ARGUMENTS' });
+  const transfer = await begin(call);
+  await assert.rejects(send(second.call, transfer), { code: 'UPLOAD_EXPIRED' });
+  await call('task_status');
+  await assert.rejects(send(call, transfer), { code: 'UPLOAD_EXPIRED' });
+  const interrupted = await begin(call);
+  await call('discard_task');
+  await call('connect_task', { goal: 'New repair', intent: 'repair' });
+  await assert.rejects(send(call, interrupted), { code: 'UPLOAD_EXPIRED' });
+});
+
+test('MCP rejects corrupt, missing, oversized or replayed data without contaminating the draft', async t => {
+  const { call, root } = await fixture(t);
+  const chunk = Buffer.alloc(512 * 1024);
+  for (const extra of [{ total: 0 }, { offset: 2 }, { total: 20 * 1024 * 1024 + 1 },
+    { dataBase64: picture.toString('base64').replace(/^./, '!') }, { path: asset }]) {
+    const transfer = await begin(call);
+    await assert.rejects(send(call, transfer, picture, extra), { code: 'UPLOAD_INVALID' });
+    await assert.rejects(send(call, transfer), { code: 'UPLOAD_EXPIRED' });
+  }
+  const partial = await begin(call);
+  assert.deepEqual(await send(call, partial, chunk, { total: chunk.length + 1 }), { received: chunk.length });
+  await assert.rejects(send(call, partial, picture, { offset: chunk.length, total: chunk.length + picture.length }),
+    { code: 'UPLOAD_INVALID' });
+  await assert.rejects(send(call, await begin(call, chunk)), { code: 'HASH_MISMATCH' });
+  await assert.rejects(send(call, await begin(call, picture, { targetPath: 'fake.pdf' })), { code: 'ASSET_FORMAT' });
+  assert.deepEqual((await call('task_status')).files, []);
+  assert(!fs.existsSync(path.join(root, 'figs')));
+  const complete = await begin(call);
+  const result = await send(call, complete);
+  assert.equal(result.applied, false);
+  assert.equal(result.staged, true);
+  assert.equal(result.bytes, picture.length);
+  assert.equal(result.sha256, sha(picture));
+  assert.equal((await send(call, await begin(call))).changed, false);
+  await assert.rejects(send(call, complete), { code: 'UPLOAD_EXPIRED' });
+  assert.deepEqual((await call('task_status')).files, [asset]);
+  assert.equal((await call('list_files')).files.find(f => f.path === asset).staged, true);
+  await assert.rejects(call('finish_task', { summary: 'need preview' }), { code: 'COMPILE_REQUIRED' });
+  await call('discard_task');
+  assert(!fs.existsSync(path.join(root, 'figs')));
+  assert.deepEqual(fs.readdirSync(path.join(root, '_workspace')), []);
+});
+
+test('replacement requires intent, checks the live baseline twice and supports reverting to original bytes', async t => {
+  const { call, root } = await fixture(t);
+  const dest = path.join(root, asset);
+  const other = Buffer.from(picture);
+  other[30] ^= 1;
+  fs.mkdirSync(path.dirname(dest));
+  fs.writeFileSync(dest, picture);
+  assert.equal((await send(call, await begin(call))).staged, false);
+  await assert.rejects(begin(call, other), { code: 'FILE_EXISTS' });
+  const options = { overwrite: true };
+  const active = await begin(call, other, options);
+  fs.writeFileSync(dest, 'new version');
+  await assert.rejects(send(call, active, other), { code: 'BASE_CHANGED' });
+  assert.deepEqual((await call('task_status')).files, []);
+  fs.writeFileSync(dest, picture);
+  const replaced = await send(call, await begin(call, other, options), other);
+  assert(replaced.changed && replaced.staged);
+  assert.deepEqual(fs.readFileSync(dest), picture);
+  await assert.rejects(begin(call), { code: 'FILE_EXISTS' });
+  const reverted = await send(call, await begin(call, picture, options));
+  assert(reverted.changed && !reverted.staged);
+  assert.deepEqual((await call('task_status')).files, []);
+  assert.deepEqual(fs.readFileSync(dest), picture);
 });
 
 const native = process.platform === 'win32' && fs.existsSync(path.join(process.env.CORELATEX_RUNTIME_DIR, 'tex/bin/windows/pdflatex.exe'));

@@ -14,12 +14,12 @@ Var verifyOnly
 Var setupLock
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
-VIProductVersion "1.5.1.0"
+VIProductVersion "1.5.2.0"
 VIAddVersionKey "ProductName" "CoreLatex"
-VIAddVersionKey "ProductVersion" "1.5.1"
+VIAddVersionKey "ProductVersion" "1.5.2"
 VIAddVersionKey "FileDescription" "CoreLatex Windows 安装程序"
-VIAddVersionKey "FileVersion" "1.5.1"
-!define "DisplayVersion" "1.5.1"
+VIAddVersionKey "FileVersion" "1.5.2"
+!define "DisplayVersion" "1.5.2"
 VIAddVersionKey "LegalCopyright" "CoreLatex"
 !define MUI_ICON ".cache\CoreLatex.ico"
 !define MUI_UNICON ".cache\CoreLatex.ico"

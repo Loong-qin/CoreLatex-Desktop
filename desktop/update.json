@@ -1,13 +1,13 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "releaseDate": "2026-12-29",
   "notes": [
-    "修复 Codex 等客户端运行 CoreLatex MCP 时，升级因 node.exe 被占用而失败的问题。运行时文件一致时，升级无需关闭外部客户端。",
-    "安装器仍会等待桌面程序和本地服务退出。如果必须替换正在使用的 Node.js，会提示先断开对应的 MCP 连接。"
+    "配合 CoreLatex MCP 0.4.0，在「修复」下勾选「完整工具」，即可让外部智能体把本机 PDF、PNG 和 JPEG 插图直接导入论文草稿。每个文件最多 20 MiB。",
+    "智能体可更新插图引用并试编译，附件和正文一起送审。仅替换插图时也能查看草稿 PDF。审核通过后才写入项目。"
   ],
   "installer": {
     "name": "CoreLatex-Setup-x64.exe",
-    "size": 87409513,
-    "sha256": "890216cb5d6a2cfbf0e1758253d3805a74f01acc0b5ccd3e6c2cde0d07aa7248"
+    "size": 87419429,
+    "sha256": "39c7123e6610f2321e37a3d6323e4b2152c2ea4a389163bb2d3bd3837717ef62"
   }
 }

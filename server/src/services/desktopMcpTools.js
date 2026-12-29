@@ -19,11 +19,11 @@ const basic = new Set(['connect_task', 'get_task_context', 'list_files', 'read_f
   'compile_and_preview', 'inspect_runtime_resources', 'search_tex_packages', 'install_tex_packages',
   'finish_task', 'task_status', 'discard_task']);
 const extra = new Set(['read_workspace', 'view_image', 'get_document_context', 'read_skill', 'read_project_memory',
-  'web_search', 'web_fetch', 'write_file', 'edit_file', 'delete_file', 'copy_to_project', 'save_project_memory',
+  'web_search', 'web_fetch', 'write_file', 'edit_file', 'delete_file', 'copy_to_project', 'import_asset', 'save_project_memory',
   'install_python_packages', 'install_tex_runtime', 'run_in_workspace', 'run_skill_script',
   'plan_task_graph', 'run_agent_graph', 'report_progress', 'ask_user', 'run_parallel_edits']);
 const edits = new Set(['edit_file', 'write_file', 'delete_file', 'copy_to_project', 'run_parallel_edits']);
-const writes = new Set([...edits, 'edit_draft', 'install_tex_packages', 'install_python_packages',
+const writes = new Set([...edits, 'edit_draft', 'import_asset', 'install_tex_packages', 'install_python_packages',
   'install_tex_runtime', 'run_in_workspace', 'run_skill_script', 'save_project_memory']);
 const scripts = new Set(['run_in_workspace', 'run_skill_script']);
 const web = new Set(['web_search', 'web_fetch']);
@@ -66,7 +66,9 @@ export async function authorizeTool(task, name, args, ErrorType) {
     throw new ErrorType('EXTENDED_REQUIRED', '请在桌面版 MCP 授权中启用「完整工具」。');
   if (!task.permissions.tools.includes(name))
     throw new ErrorType('TOOL_DISABLED', '此操作受当前智能体设置限制，请核对脚本、确认模式、联网或协作设置。');
-  const message = validateToolArguments(name, args);
+  // Local paths stay in the plugin. The importer validates its two private
+  // wire formats instead of accepting the public tool's localPath here.
+  const message = name === 'import_asset' ? null : validateToolArguments(name, args);
   if (message) throw new ErrorType('INVALID_ARGUMENTS', message);
   task.mcpAccess();
 }

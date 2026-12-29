@@ -331,7 +331,7 @@ async function copy(isConfig) {
         </div>
         <label class="extended">
           <input v-model="extended" type="checkbox" name="mcp-extended" />
-          <span><strong>完整工具</strong><small>按系统设置使用工作区、记忆、技能与联网。</small></span>
+          <span><strong>完整工具</strong><small>{{ mode === 'repair' ? '可导入本机 PDF 和图片，按设置使用工作区、记忆和联网。' : '按系统设置使用工作区、记忆、技能与联网。' }}</small></span>
         </label>
       </fieldset>
       <p v-else>当前项目只读，无法生成新配置。</p>

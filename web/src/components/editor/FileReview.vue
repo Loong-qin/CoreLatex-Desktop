@@ -13,7 +13,7 @@ const props = defineProps({
   pending: { type: Array, required: true }, groups: { type: Array, required: true }, busy: Boolean,
   canApply: Boolean, canRevert: Boolean,
 });
-const emit = defineEmits(['resolve-all', 'open-text']);
+const emit = defineEmits(['resolve-all', 'open-text', 'file-applied']);
 const store = useEditorStore();
 const ui = useUiStore();
 const context = useProjectContext();
@@ -177,6 +177,7 @@ async function decide(action, row = null) {
       item.kind === 'delete' ? { confirmDeletion: true } : { confirmFile: true });
     else result = await store.revertChangeset(id, filePath, proposalRevision);
     if (result === false || !current()) return;
+    if (action === 'accept' || item.mcpKept) emit('file-applied', item);
     const label = fileReviewLabel(item.kind);
     const verb = action === 'restore' ? '已恢复' : action === 'accept'
       ? (item.applied ? '已保留' : '已') + label : (item.applied ? '已撤销' + label : '已放弃' + label + '提案');
@@ -223,6 +224,7 @@ async function decide(action, row = null) {
           <small v-else class="muted">{{ item.applied ? '已应用' : '待应用' }} · +{{ item.adds }} −{{ item.dels }}</small>
           <small v-if="store.reviewDrafts.has(item.filePath)" class="warning">{{ item.kind || store.reviewDrafts.get(item.filePath).stale ? '请先处理手改草稿' : '含手改草稿' }}</small>
         </div>
+        <slot name="draft" :item="item" />
         <ReviewRowActions :item="item" :busy="busy" details @open="openRow" @resolve="resolveRow" />
       </div>
     </div>
@@ -292,6 +294,7 @@ async function decide(action, row = null) {
       <div v-else-if="selected" class="review-actions">
         <el-button v-if="rows.length && (selected.kind === 'delete' || rows.length > 1)" text class="back-list"
           :disabled="busy" @click="showQueue">返回列表</el-button>
+        <slot name="draft" :item="selected" />
         <label v-if="selected.kind !== 'delete' && canConfirm" class="review-check">
           <input type="checkbox" v-model="checked" />我已核对文件路径和内容
         </label>

@@ -10,7 +10,7 @@ import { useUiStore } from '../../stores/ui.js';
 import { api, fmtBytes } from '../../api.js';
 import { reviewHunksFor } from '../../lib/diffDecorations.js';
 import { buildDiffRows } from '../../lib/diffRows.js';
-import { fileReviewKind, fileReviewLabel, groupPendingChangesetFiles, requiresManualReview, reviewBatchKey } from '../../lib/changesetUtils.js';
+import { fileReviewKind, fileReviewLabel, groupPendingChangesetFiles, isMcpProposal, requiresManualReview, reviewBatchKey } from '../../lib/changesetUtils.js';
 import { useProjectContext } from '../../lib/projectContext.js';
 import { DESKTOP } from '../../lib/platform.js';
 import FilePreview from './FilePreview.vue';
@@ -29,8 +29,12 @@ const operationBusy = computed(() => otherBusy.value || !!fileReview.value?.subm
 // 按文件聚合所有未确认变更集的修改（同文件多轮修改合并为一个审阅条目）
 const fileGroups = computed(() => groupPendingChangesetFiles(store.pendingChangesets));
 const mcpIds = computed(() => new Set(DESKTOP ? store.pendingChangesets
-  .filter(cs => cs.externalAgent === 'CoreLatex MCP' && cs.status === 'pending')
+  .filter(cs => isMcpProposal(cs) && cs.status === 'pending')
   .map(cs => cs.id) : []));
+// 正文与附件可分开审核，等同一提案的最后一项处理完再编译正式项目。
+function notifyMcpApplied(ids) {
+  if (DESKTOP && context?.active.value !== false && ids.some(id => id && !mcpIds.value.has(id))) emit('mcp-applied');
+}
 const draftId = ref(null);
 const draftUrl = computed(() => mcpIds.value.has(draftId.value)
   ? `/api/projects/${encodeURIComponent(store.projectId)}/desktop-mcp/proposals/${draftId.value}/pdf` : '');
@@ -102,7 +106,7 @@ function resolveAll(action, group = null) {
   const groups = group ? [group] : fileGroups.value;
   const edited = groups.filter(g => g.changesetIds.length).map(g => g.filePath);
   const reverting = action === 'revert';
-  const compileMcp = groups.some(g => (!reverting || g.partiallyAccepted) && g.proposalIds.some(id => mcpIds.value.has(id)));
+  const acceptedMcp = groups.filter(g => !reverting || g.mcpKept).map(g => g.mcpId);
   const scope = group ? `「${group.filePath}」的修改` : '全部待审修改';
   const message = (reverting ? '已撤销' : '已应用') + scope;
   return run(async () => {
@@ -116,7 +120,7 @@ function resolveAll(action, group = null) {
     }
     const done = await store.resolvePendingChangesets(action, { filePath: group?.filePath, isActive: active });
     if (done === false || !active()) return false;
-    if (compileMcp) emit('mcp-applied');
+    notifyMcpApplied(acceptedMcp);
     if (!edited.length) return;
     if (!group || store.diffReview?.filePath === group.filePath) store.closeDiffReview();
     if (!reverting) return;
@@ -171,9 +175,8 @@ async function resolveHunk(g, action, event) {
   const { projectId, projectVersion } = store;
   const dr = store.diffReview;
   const done = await store.resolveCurrentHunk(action);
-  if (done && dr?.proposalId && (action === 'accept' || g.partiallyAccepted)
-    && store.isCurrentProject(projectId, projectVersion) && (context?.active.value ?? true)
-    && !fileGroups.value.some(f => f.filePath === g.filePath && f.mcpId === dr.proposalId)) emit('mcp-applied');
+  if (done && dr?.proposalId && (action === 'accept' || g.mcpKept)
+    && store.isCurrentProject(projectId, projectVersion)) notifyMcpApplied([dr.proposalId]);
 }
 
 // 未应用提案在对话框中展示应用前后的差异。
@@ -225,7 +228,7 @@ async function openProposals(g, updated = false) {
 }
 async function resolveProposal(item, accept) {
   const request = proposalRequest;
-  const acceptingMcp = (accept || dialogGroup.value?.partiallyAccepted) && mcpIds.value.has(item.id);
+  const acceptingMcp = (accept || dialogGroup.value?.mcpKept) && mcpIds.value.has(item.id);
   const filePath = proposalReview.value.filePath;
   const submit = accept
     ? () => store.acceptChangeset(item.id, filePath, item.proposalRevision, item.reviewedContentHash)
@@ -233,7 +236,7 @@ async function resolveProposal(item, accept) {
   const ok = await run(submit, accept ? '提案已应用' : '提案已放弃', async () => {
     if (request === proposalRequest) await openPendingProposal(filePath);
   });
-  if (ok && acceptingMcp) emit('mcp-applied');
+  if (ok && acceptingMcp) notifyMcpApplied([item.id]);
   if (!ok || request !== proposalRequest) return;
   proposalReview.value.items = proposalReview.value.items.filter((i) => i.id !== item.id);
   if (!proposalReview.value.items.length) closeProposals();
@@ -393,7 +396,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
       <el-button v-if="!g.manualOnly && !g.binary && g.proposalIds.length" size="small" type="primary" plain :disabled="operationBusy" @click="applyForInlineReview(g)">逐条审查</el-button>
       <el-button v-if="canReviewMcp(g) && !reviewingFile(g)" size="small" type="primary" plain :disabled="operationBusy" @click="openDiff(g)">逐条审查</el-button>
       <span v-if="canReviewMcp(g) && reviewingFile(g) && !store.diffReview.hunks.length" class="muted">无文本差异，请按文件确认</span>
-      <el-button v-if="g.proposalIds.length === 1 && mcpIds.has(g.proposalIds[0])" size="small" :disabled="operationBusy" @click="draftId = g.proposalIds[0]">草稿 PDF</el-button>
+      <el-button v-if="g.proposalIds.length + g.fileReviews.length === 1 && mcpIds.has(g.mcpId)" size="small" :disabled="operationBusy" @click="draftId = g.mcpId">草稿 PDF</el-button>
       <el-button v-if="g.proposalIds.length" size="small" :disabled="operationBusy" @click="openProposals(g)">审查提案</el-button>
       <ReviewRowActions v-if="g.fileReviews.length === 1" :item="g.fileReviews[0]" :busy="operationBusy" details
         @open="fileReview.open($event)" @resolve="(action, item) => fileReview.decide(action, item)" />
@@ -439,7 +442,12 @@ watch(() => store.proposalReviewRequest, async (req) => {
     <template #footer><el-button @click="draftId = null">关闭</el-button></template>
   </DiffDialog>
   <FileReview ref="fileReview" :pending="fileReviews" :groups="fileGroups" :busy="otherBusy"
-    :can-apply="canApply" :can-revert="canRevert" @resolve-all="resolveAll" @open-text="openTextDetails" />
+    :can-apply="canApply" :can-revert="canRevert" @resolve-all="resolveAll" @open-text="openTextDetails"
+    @file-applied="notifyMcpApplied([$event.mcpId])">
+    <template #draft="{ item }">
+      <el-button v-if="mcpIds.has(item.mcpId)" size="small" :disabled="operationBusy" @click="draftId = item.mcpId">草稿 PDF</el-button>
+    </template>
+  </FileReview>
 </template>
 
 <style scoped>

@@ -13,6 +13,7 @@ import { MANUSCRIPT_SCOPE, manuscriptScopeError } from './agent/manuscriptScope.
 import { advanceRead, fileHash, readCovers, rememberRead } from './agent/fileState.js';
 import { createCompilationCache, checkCompilationFreshness, executeTool, matchDesktopCompileInput } from './agent/tools.js';
 import { mcpProposalStatus, submitMcpProposal, verifyMcpFiles } from './desktopMcpProposals.js';
+import { createAssetImporter } from './desktopMcpAssets.js';
 import { authorizeTool, invalidateDraft, mcpSettings, permissions, runDesktopTool, taskState } from './desktopMcpTools.js';
 import { desktopCapabilities, desktopPaths } from './desktopToolchain.js';
 import { texYear, systemYear, managedBin, checkedDirectory } from './desktopTexCatalog.js';
@@ -62,6 +63,7 @@ function context(project, user, extended) {
       ...(extended ? [
         '按 permissions.tools 选择工具。先核对当前文档、记忆和启用的风格。引用或数据需查证原始来源。遇到必要事实缺失时才用 ask_user；常规构建和授权范围内补包直接执行。',
         '项目文件一律暂存，文本逐处审核，附件和删除按文件审核。_workspace/ 临时文件、记忆、依赖立即生效。仅将可复用的已确认事实存入记忆。',
+        '用户指定或本次生成的本机插图可用 import_asset 直接导入项目草稿。先核对图号、原有引用和目标路径，再导入 PDF、PNG 或 JPEG，必要时修改引用，试编译并核对相关页后一起提交。只有目标文件确需替换时才传 overwrite=true。无需用户手动上传或让编译器访问本机路径。',
         '大任务按需分解并汇报进度。协作计划须明确范围。调用桌面子智能体会使用当前配置的模型额度。只有经过实际工具验证的结果才能报告为完成。',
         '按最新编译诊断处理依赖、源码和引用，复编后用 pages=all 核查全稿版式，按 nextPage 继续，重点页单独查看。输入未变时避免重复失败操作。未核实的内容如实说明。',
       ] : ['仅支持修改 .tex 或 .bib 草稿。']),
@@ -254,8 +256,10 @@ async function install(task, packages) {
 
 export function createMcpTaskSession(grant, signal) {
   const { user, grantId } = grant;
+  const assets = createAssetImporter(McpError);
   let task;
   const dispose = () => {
+    assets.reset();
     if (!task) return;
     grant.clearActivity?.(task.project, task.taskId);
     grant.locks.delete(task.taskId);
@@ -327,6 +331,9 @@ export function createMcpTaskSession(grant, signal) {
     dispose,
     async call(tool, args) {
       signal.throwIfAborted();
+      // Chunks are consecutive within one serialized, authenticated pipe.
+      // A new operation, even one that fails, supersedes a partial import.
+      if (tool !== 'import_asset_chunk') assets.reset();
       if (['connect_task', 'task_status', 'discard_task', 'get_task_context', 'finish_task'].includes(tool)) {
         const { validateToolArguments } = await import('../../mcp/corelatex-mcp.mjs');
         const error = validateToolArguments(tool, args);
@@ -362,9 +369,15 @@ export function createMcpTaskSession(grant, signal) {
       check(!task.finished, 'TASK_ENDED', '此任务已结束，请新建任务。');
       if (tool === 'get_task_context') return { result: details(project) };
       access();
-      await authorizeTool(task, tool, args, McpError);
+      await authorizeTool(task, tool === 'import_asset_chunk' ? 'import_asset' : tool, args, McpError);
       const native = () => runDesktopTool(task, tool, args, grant, McpError);
       switch (tool) {
+        case 'import_asset': return { result: assets.start(task, args) };
+        case 'import_asset_chunk': {
+          const result = assets.append(task, args);
+          if (result.changed) invalidateDraft(task);
+          return { result };
+        }
         case 'list_files': return { result: { files: visibleFiles(task) } };
         case 'read_file': return task.extended ? native() : { result: readFile(task, args) };
         case 'edit_draft': return { result: editFile(task, args) };
