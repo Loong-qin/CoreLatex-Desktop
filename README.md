@@ -71,6 +71,10 @@ CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项�
 
 ## 核心功能
 
+### 多轮核查与答复
+
+从 1.4.6 起，CoreAgent 在多轮补查和纠错时会重新对照你的原问与后续补充。例如，询问某条审稿意见是否解决时，它会先给出判断，再说明论文中的依据和仍需处理的缺口。工具参数与操作记录可在工作过程里查看。
+
 ### 逐处审阅修改
 
 从 1.4.5 起，点击任意一处红色删除内容或绿色新增行，蓝框、审阅序号和右侧概览标记就会移到该处。「保留此修改」和「撤销此修改」只处理选中的修改。绿色区域可以直接编辑，红色旧文保持只读。点击本身不会确认修改。
@@ -139,7 +143,7 @@ CoreAgent 可以编写 TikZ 插图，也可以用 Python、NumPy、Pandas 和 Ma
 
 ## 使用本机智能体
 
-当前主分支已集成 [CoreLatex-MCP](https://github.com/Loong-qin/CoreLatex-MCP)。请使用编辑器顶栏「MCP 插件」中带有「自动跟随」的 Windows 构建。已发布的 1.4.5 安装包尚未包含此功能。桌面程序自带 Node.js，无需为 CoreAgent 配置模型。
+从 1.4.6 起，Windows 安装包已集成 [CoreLatex-MCP](https://github.com/Loong-qin/CoreLatex-MCP)。在编辑器顶栏的「MCP 插件」中可开启「自动跟随」或单独授权项目。桌面程序自带 Node.js，无需为 CoreAgent 配置模型。
 
 1. 将[自动安装提示词](https://github.com/Loong-qin/CoreLatex-MCP#让智能体自动安装最新版)交给自己的智能体。它可以为 Codex、Cursor 或 Claude Desktop 安装、注册并验证插件。
 2. 打开论文，进入「MCP 插件 → 自动跟随」，选择「只读」或「修复」并点击「开启自动跟随」。只读可以查阅文件并试编译。修复还允许改动草稿及补齐核实缺失的 TeX 宏包。自动安装的客户端无需复制配置。
