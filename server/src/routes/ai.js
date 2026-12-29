@@ -790,9 +790,11 @@ router.post('/:id/agent/selection-action', asyncHandler(async (req, res) => {
 
 router.get('/:id/review/base', asyncHandler(async (req, res) => {
   const { project } = requireProjectAccess(req.user, req.params.id);
-  const file = String(req.query.file || '');
-  if (!file) throw new HttpError(400, '缺少 file 参数');
-  res.json(getReviewSnapshot(project.id, file));
+  const { file, proposalId } = req.query;
+  if (typeof file !== 'string' || !file) throw new HttpError(400, '缺少 file 参数');
+  if (proposalId !== undefined && (typeof proposalId !== 'string' || !/^[1-9]\d*$/.test(proposalId)))
+    throw new HttpError(400, '无效的提案编号');
+  res.json(getReviewSnapshot(project.id, file, proposalId === undefined ? undefined : Number(proposalId)));
 }));
 
 // Old servers ignore unknown body fields on /resolve. Give mixed decisions
@@ -804,8 +806,8 @@ router.post(['/:id/review/resolve', '/:id/review/resolve-batch'], asyncHandler(a
 
 router.post('/:id/review/hunk', asyncHandler(async (req, res) => {
   const { project } = requireProjectAccess(req.user, req.params.id, { write: true });
-  const file = String(req.body?.file || '');
-  if (!file) throw new HttpError(400, '缺少 file 参数');
+  const file = req.body?.file;
+  if (typeof file !== 'string' || !file) throw new HttpError(400, '缺少 file 参数');
   res.json(resolveReviewHunk(project.id, file, req.body || {}));
 }));
 

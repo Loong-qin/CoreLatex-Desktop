@@ -32,7 +32,8 @@ async function client(config, children) {
   await request('initialize', { protocolVersion:'2025-11-25', capabilities:{}, clientInfo:{ name:'test', version:'1' } });
   send({ method:'notifications/initialized' });
   const { tools } = await request('tools/list', {});
-  assert.ok(!tools.some(t => /approve|apply|shell|exec|delete|write_file/.test(t.name)));
+  assert.ok(!tools.some(t => /approve|apply|shell|exec/.test(t.name)));
+  assert.ok(['write_file','delete_file','edit_file'].every(name => tools.some(t => t.name === name)));
   return async (name, args = {}, expectedError) => {
     const reply = await request('tools/call', { name, arguments: args });
     const result = JSON.parse(reply.content[0].text);

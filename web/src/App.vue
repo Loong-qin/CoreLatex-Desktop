@@ -42,6 +42,7 @@ onMounted(() => updates?.start());
 const sessionAvailable = () => DESKTOP || !!auth.token;
 const workspaces = createProjectWorkspaces(getActivePinia());
 const activeSession = shallowRef(null);
+const mcp = DESKTOP ? useDesktopMcpWorkspace(activeSession, workspaces.sessions) : null;
 const cacheNames = computed(() => workspaces.sessions.map((s) => s.cacheName));
 const projectName = (s) => s.editor.project?.name || s.context.name.value || '加载项目…';
 const sessionProjects = computed(() => workspaces.sessions.map((s) => ({
@@ -49,7 +50,7 @@ const sessionProjects = computed(() => workspaces.sessions.map((s) => ({
 })));
 const openedProjects = computed(() => workspaces.sessions.map((s) => {
   const connectedRun = s.agent.streaming && !s.agent.connectionLost && !s.agent.reconnecting;
-  const awaitingAnswer = connectedRun && !!s.agent.pendingQuestion;
+  const awaitingAnswer = (connectedRun && !!s.agent.pendingQuestion) || !!mcp?.awaitingAnswer.has(s.publicId);
   return {
     publicId: s.publicId, name: projectName(s),
     busyLabel: connectedRun && !awaitingAnswer ? 'AI 执行中' : s.editor.compile.status === 'running' ? '编译中' : '',
@@ -63,7 +64,7 @@ const openedProjects = computed(() => workspaces.sessions.map((s) => {
 provide(WORKSPACE_CONTEXT, {
   projects: openedProjects,
   activeProjectId: computed(() => route.name === 'editor' ? String(route.params.id) : ''),
-  mcp: DESKTOP ? useDesktopMcpWorkspace(activeSession, workspaces.sessions) : null,
+  mcp,
   activateProject, closeProject, updateProjectName,
 });
 const stopSoundUnlock = installCompletionSoundUnlock();

@@ -8,25 +8,38 @@ import { McpError } from './desktopMcpTasks.js';
 // Only the authenticated WebView can update this snapshot. It is intentionally
 // ephemeral. An editor restored in the background is not the active tab.
 export function desktopMcpWorkspace(db, user, now = Date.now) {
-  let latest = -1, updated = 0, active = null, open = new Set();
+  let latest = -1, updated = 0, active = null, open = new Set(), files = new Map();
   const id = value => typeof value === 'string' && value.trim() && value.length <= 128;
+  const relative = value => typeof value === 'string' && value.isWellFormed() && !/[\\:\x00-\x1f]/.test(value) &&
+    value.split('/').every(part => part && part !== '.' && part !== '..');
+  const fresh = () => now() - updated <= 90_000;
   const byName = db.prepare('SELECT id,public_id FROM projects WHERE owner_id=? AND name=? AND deleted=0 AND archived=0');
   return {
-    update({ activeProjectId, openProjectIds, sequence } = {}) {
+    update({ activeProjectId, openProjectIds, activeFiles = {}, sequence } = {}) {
       if (!Number.isSafeInteger(sequence) || sequence < 0 || !Array.isArray(openProjectIds) ||
+          !activeFiles || typeof activeFiles !== 'object' || Array.isArray(activeFiles) ||
           !openProjectIds.every(id) || (activeProjectId !== null &&
             (!id(activeProjectId) || !openProjectIds.includes(activeProjectId)))) {
         throw new HttpError(400, '无效的桌面工作区状态。');
       }
       if (sequence <= latest) return;
+      const nextOpen = new Set(openProjectIds);
+      const nextFiles = new Map(Object.entries(activeFiles));
+      for (const [projectId, file] of nextFiles) {
+        if (!nextOpen.has(projectId) || !relative(file)) throw new HttpError(400, '无效的当前项目文件。');
+      }
       latest = sequence;
       active = activeProjectId;
-      open = new Set(openProjectIds);
+      open = nextOpen;
+      files = nextFiles;
       updated = now();
+    },
+    currentFile(publicId) {
+      return fresh() ? files.get(publicId) ?? null : null;
     },
     target(name) {
       // Keep-alive timers in background WebViews may be coalesced to 60 s.
-      if (!active || now() - updated > 90_000) throw new McpError('NO_ACTIVE_PROJECT',
+      if (!active || !fresh()) throw new McpError('NO_ACTIVE_PROJECT',
         '请先在 CoreLatex 桌面版打开并选中一个项目，再开始任务。');
       if (name === undefined) return active;
       const matches = byName.all(user.id, name).filter(p => open.has(p.public_id));

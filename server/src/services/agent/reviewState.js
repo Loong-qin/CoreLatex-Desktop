@@ -228,7 +228,7 @@ function sameCoordinates(hunk, input) {
 
 // A local draft belongs to one signed diff. Never remap it, even when an
 // unedited decision could safely follow the same lines to a newer snapshot.
-function assertEditableSnapshot(snapshot, input) {
+export function assertEditableSnapshot(snapshot, input) {
   if (!snapshot.pending || typeof input.reviewProof !== 'string' || (input.base !== undefined && input.base !== snapshot.base)) {
     throw new HttpError(409, '审阅内容已变化，请刷新后重试');
   }

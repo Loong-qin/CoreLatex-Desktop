@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { fileReviewKind, groupPendingChangesetFiles, matchesProposal, reviewBatchKey } from './changesetUtils.js';
+import { fileReviewKind, groupPendingChangesetFiles, matchesProposal, pendingMcpFile, reviewBatchKey } from './changesetUtils.js';
 
 // One selection for the bar and dialog. Text rounds share a rolling baseline,
 // while unapplied proposals retain their original identity and revision.
@@ -42,17 +42,38 @@ async function fileDecision(store, action, item, current) {
   return { ...decision, reviewedContentHash, ...(kind === 'delete' ? { confirmDeletion: true } : { confirmFile: true }) };
 }
 
+function inlineProposal(store, item) {
+  return pendingMcpFile(store.pendingChangesets.find(cs => cs.id === item.id), item.filePath);
+}
+
 function guardDrafts(store, items) {
-  const draft = items.find(item => store.reviewDrafts.has(item.filePath));
+  const draft = items.find(item => {
+    const local = store.reviewDrafts.get(item.filePath);
+    return local && (local.stale || local.proposalId !== item.id || !inlineProposal(store, item));
+  });
   if (draft) throw new Error(`${draft.filePath} 还有手改草稿，请先处理草稿。`);
 }
 
 export async function prepareReviewBatch(store, plan, action, current, pendingEdits) {
-  const { text, items, proposals, key } = plan;
+  const { text, items, key } = plan;
+  const proposals = [...plan.proposals];
   const changing = [...items, ...proposals].filter(item => changesProjectFile(action, item));
   guardDrafts(store, changing);
   if (action === 'accept' && proposals.length) {
     await Promise.all(proposals.map(item => pendingEdits(store.projectId, item.filePath)));
+    // An inline preview or a saved draft binds the decision to the text seen
+    // by the author. Other proposals still require the original disk file.
+    for (const [index, item] of proposals.entries()) {
+      if (!current()) return null;
+      const { filePath, id } = item;
+      const dr = store.diffReview;
+      if (!inlineProposal(store, item) || (!store.reviewDrafts.has(filePath) &&
+          !(dr?.filePath === filePath && dr.proposalId === id))) continue;
+      const snapshot = await store._reviewTextDecision(filePath, action, current, id);
+      if (!current()) return null;
+      if (!snapshot) throw new Error(`${filePath} 已变化，请重新核对。`);
+      proposals[index] = { ...item, ...snapshot };
+    }
   }
   // Bound parallel reads without downloading attachment previews.
   const fileReviews = [];

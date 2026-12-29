@@ -49,8 +49,19 @@ function detach(file) {
   release(file);
 }
 
+// For a staged proposal only the baseline is on disk. An existing empty
+// file must not match a proposal to create a file at the same path.
+function matchesReview(file, review) {
+  if (!file) return false;
+  return review.proposalId != null
+    ? !!file.missing === !!review.missing && file.text === review.base
+    : file.text === review.current;
+}
+
 function change(file, text) {
-  if (file.text === text) return;
+  // New-file proposals have no disk revision. Only the review endpoint
+  // may create the file, then a successful reload enables normal saves.
+  if (file.missing || file.text === text) return;
   file.generation++;
   file.text = text;
   file.dirty = true;
@@ -96,7 +107,8 @@ async function reload(file, { discard = false } = {}) {
   file.error = '';
   file.dirty = false;
   file.revision = next.revision;
-  if (next.text !== file.text) {
+  if (file.missing || next.text !== file.text) {
+    file.missing = false;
     file.text = next.text;
     for (const notify of file.listeners) notify(file.text);
   }
@@ -160,7 +172,7 @@ async function flushAll() {
 }
 
 export const desktopFiles = {
-  read, attach, detach, change, save, reload, refresh, flush, upload, beforeClose, flushAll,
+  read, attach, detach, matchesReview, change, save, reload, refresh, flush, upload, beforeClose, flushAll,
   get: (projectId, path) => sessions.get(keyOf(projectId, path)),
   firstError: projectId => filesFor(projectId).find(file => file.error),
   isSaving: projectId => filesFor(projectId).some(file => file.dirty || file.saving),

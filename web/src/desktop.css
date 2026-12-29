@@ -14,12 +14,13 @@ html.desktop {
   --tooltip-fg: #f7f9fc;
   --el-mask-color: rgb(24 33 45 / .21);
 
-  --desk-base: #dce2e8;
-  --desk-daylight: #f9fafc;
-  --desk-shade: #b8c3cf;
-  --desk-beam: rgb(255 255 255 / .65);
+  --desk-base: #d4dfea;
+  --desk-daylight: #fbfdff;
+  --desk-shade: #94a9bc;
+  --desk-beam: rgb(255 255 255 / .78);
+  --desk-band: rgb(92 122 150 / .23);
   --desk-rim: rgb(255 255 255 / .92);
-  --desk-glint: rgb(255 255 255 / .38);
+  --desk-glint: rgb(255 255 255 / .22);
   --desk-depth: rgb(35 47 63 / .18);
   --desk-field: rgb(255 255 255 / .47);
   --desk-selected: rgb(255 255 255 / .72);
@@ -39,9 +40,10 @@ html.desktop.dark {
   --el-mask-color: rgb(3 6 10 / .49);
 
   --desk-base: #1c2129;
-  --desk-daylight: #363e49;
-  --desk-shade: #0f1217;
-  --desk-beam: rgb(200 217 238 / .13);
+  --desk-daylight: #445970;
+  --desk-shade: #0c1017;
+  --desk-beam: rgb(200 222 248 / .19);
+  --desk-band: rgb(3 11 20 / .41);
   --desk-rim: rgb(255 255 255 / .105);
   --desk-glint: rgb(235 244 255 / .079);
   --desk-depth: rgb(0 0 0 / .47);
@@ -54,8 +56,8 @@ html.desktop.dark {
 
 /* The settings samples use the same tint, blur and light as the real panels. */
 html.desktop, html.desktop .glass-option[data-level="high"] {
-  --desk-opacity: 31%;
-  --desk-blur: 32px;
+  --desk-opacity: 16%;
+  --desk-blur: 23px;
   --desk-light: 100%;
 }
 html.desktop[data-glass="low"], html.desktop .glass-option[data-level="low"] {
@@ -64,41 +66,43 @@ html.desktop[data-glass="low"], html.desktop .glass-option[data-level="low"] {
   --desk-light: 14%;
 }
 html.desktop[data-glass="medium"], html.desktop .glass-option[data-level="medium"] {
-  --desk-opacity: 60%;
-  --desk-blur: 18px;
+  --desk-opacity: 51%;
+  --desk-blur: 13px;
   --desk-light: 55%;
 }
 html.desktop {
+  --desk-veil: color-mix(in srgb, var(--desk-frost) var(--desk-opacity), transparent);
   --desk-reflection: color-mix(in srgb, var(--desk-glint) var(--desk-light), transparent);
   --desk-sheen: linear-gradient(132deg, var(--desk-reflection), transparent 39% 78%, var(--desk-reflection) 120%);
   --desk-ambient: color-mix(in srgb, var(--desk-depth) calc(30% + var(--desk-light) * .7), transparent);
   --desk-shadow: inset 0 1px 0 var(--desk-rim), inset 1px 0 0 var(--desk-reflection),
     0 0 0 1px rgba(var(--shadow-ink), .055), 0 2px 4px rgba(var(--shadow-ink), .04),
     0 18px 42px -18px var(--desk-ambient);
-  --glass-g1-bg: color-mix(in srgb, var(--desk-frost) var(--desk-opacity), transparent);
+  --glass-g1-bg: var(--desk-veil);
   --glass-g2-bg: color-mix(in srgb, var(--desk-frost) calc(var(--desk-opacity) + 6%), transparent);
-  --glass-g3-bg: color-mix(in srgb, var(--desk-frost) calc(61% + var(--desk-opacity) * .4), transparent);
+  --glass-g3-bg: color-mix(in srgb, var(--desk-frost) calc(45% + var(--desk-opacity) * .56), transparent);
   --glass-g1-filter: blur(var(--desk-blur));
   --glass-g2-filter: blur(calc(var(--desk-blur) + 3px));
-  --glass-g3-filter: blur(calc(var(--desk-blur) + 12px)) saturate(.78);
+  --glass-g3-filter: blur(calc(var(--desk-blur) + 16px)) saturate(.95);
   --glass-edge: var(--desk-edge);
   --glass-inset: color-mix(in srgb, var(--fg) 4%, transparent);
   --glass-highlight: inset 0 1px 0 var(--desk-rim);
   --glass-shadow: var(--desk-shadow);
   --desk-pinned: color-mix(in srgb, var(--surface-muted) 43%, transparent);
   --desk-pin-filter: blur(13px);
-  --desk-overlay-filter: blur(calc(var(--desk-blur) * .16));
+  --desk-overlay-filter: blur(calc(2px + var(--desk-blur) * .3));
 }
 
-/* Broad, achromatic arcs pass behind the entire workspace. Only the exposed
-   background is crisp. Panel boundaries diffuse the same continuous light. */
+/* Keep the folds continuous across panes. Light and dark ridges, rather
+   than extra opaque panels, make refraction visible on a large display. */
 html.desktop body {
   background-color: var(--desk-base);
   background-image:
-    radial-gradient(ellipse 89% 128% at 114% 106%, transparent 48%, var(--desk-beam) 49%, transparent 68%),
-    radial-gradient(ellipse 112% 125% at 3% -56%, transparent 73%, var(--desk-beam) 74%, transparent 86%),
-    linear-gradient(124deg, var(--desk-shade) -8%, var(--desk-base) 24%, var(--desk-daylight) 42%,
-      var(--desk-base) 59%, var(--desk-shade) 85%, var(--desk-base) 104%);
+    radial-gradient(ellipse 86% 119% at 116% 130%, transparent 56%, var(--desk-beam) 56.5%, transparent 72%),
+    radial-gradient(ellipse 98% 148% at 119% 126%, transparent 67%, var(--desk-band) 73%, var(--desk-beam) 73.4%, transparent 84%),
+    radial-gradient(ellipse 107% 118% at -6% -57%, transparent 78%, var(--desk-band) 85%, var(--desk-beam) 85.5%, transparent 104%),
+    linear-gradient(125deg, var(--desk-shade) -14%, var(--desk-base) 21%, var(--desk-daylight) 40%,
+      var(--desk-base) 56%, var(--desk-shade) 79%, var(--desk-base) 104%);
 }
 
 html.desktop .projects-page .sidebar,
@@ -294,6 +298,10 @@ html.desktop .glass-levels {
   max-width: 780px;
 }
 html.desktop .glass-option {
+  /* Recompute at the sample's own level, including when another is selected. */
+  --desk-veil: color-mix(in srgb, var(--desk-frost) var(--desk-opacity), transparent);
+  --desk-reflection: color-mix(in srgb, var(--desk-glint) var(--desk-light), transparent);
+  --desk-sheen: linear-gradient(132deg, var(--desk-reflection), transparent 39% 78%, var(--desk-reflection) 120%);
   display: grid;
   gap: 12px;
   padding: 9px;
@@ -315,7 +323,7 @@ html.desktop .glass-preview {
   border-radius: 8px;
   background:
     radial-gradient(circle at 72% 67%, var(--desk-daylight) 0 17%, transparent 18%),
-    linear-gradient(120deg, var(--desk-daylight) 22%, var(--accent-secondary) 22.5%, var(--accent) 79%, var(--desk-base) 79.5%);
+    linear-gradient(120deg, var(--desk-daylight) 22%, var(--desk-base) 22.5%, var(--desk-shade) 79%, var(--desk-daylight) 79.5%);
 }
 html.desktop .glass-preview::after {
   content: '';
@@ -323,10 +331,8 @@ html.desktop .glass-preview::after {
   inset: 16% 13%;
   border: 1px solid var(--glass-edge);
   border-radius: 9px;
-  background:
-    linear-gradient(138deg, color-mix(in srgb, var(--desk-glint) var(--desk-light), transparent), transparent 65%),
-    color-mix(in srgb, var(--desk-frost) var(--desk-opacity), transparent);
-  backdrop-filter: blur(calc(var(--desk-blur) * .25));
+  background: var(--desk-sheen), var(--desk-veil);
+  backdrop-filter: blur(calc(var(--desk-blur) * .35));
   box-shadow: var(--glass-highlight), 0 6px 12px rgba(var(--shadow-ink), .12);
 }
 html.desktop .glass-caption {

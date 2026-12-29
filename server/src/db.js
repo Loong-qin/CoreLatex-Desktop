@@ -391,6 +391,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_active_chat ON agent_runs(chat_
       manual_only INTEGER NOT NULL DEFAULT 1 CHECK(manual_only = 1),
       UNIQUE(grant_id, task_id)
     );
+    -- Only partially reviewed files have a row. The live proposal in
+    -- changeset_files contains just the remaining delta for every reader.
+    CREATE TABLE IF NOT EXISTS desktop_mcp_file_reviews (
+      file_id INTEGER PRIMARY KEY REFERENCES changeset_files(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL,
+      accepted INTEGER NOT NULL,
+      original_before TEXT NOT NULL,
+      original_after TEXT NOT NULL
+    );
   `);
   // Process restart cannot safely replay tool side effects. Persist an explicit
   // interrupted terminal state, retaining the event log for client recovery.

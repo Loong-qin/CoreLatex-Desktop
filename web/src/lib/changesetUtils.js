@@ -1,6 +1,12 @@
 export const fileReviewKind = file => file?.deletion ? 'delete' : file?.fileReview;
 export const fileReviewLabel = kind => ({ add: '新增', replace: '替换', delete: '删除' })[kind] || '文件变更';
 export const requiresManualReview = cs => !!(cs?.manualOnly || cs?.externalAgent);
+export const isMcpProposal = cs => cs?.externalAgent === 'CoreLatex MCP' && !!cs.manualOnly;
+
+export function pendingMcpFile(cs, filePath) {
+  return isMcpProposal(cs) && cs.status === 'pending' && cs.files?.some(f =>
+    f.filePath === filePath && f.status === 'pending' && !f.binary && !fileReviewKind(f) && !changesetFileApplied(cs, f));
+}
 
 export function matchesProposal(item, diff) {
   return fileReviewKind(diff) === item.kind && (diff.proposalRevision ?? 0) === item.proposalRevision
@@ -69,6 +75,10 @@ export function groupPendingChangesetFiles(changesets) {
       g.changesetIds.push(cs.id);
       const applied = changesetFileApplied(cs, f);
       if (!applied && requiresManualReview(cs)) g.manualOnly = true;
+      if (!applied && !f.binary && isMcpProposal(cs)) {
+        g.mcpId = cs.id;
+        g.partiallyAccepted = !!f.partiallyAccepted;
+      }
       g.applied = applied && !g.proposalIds.length;
       (applied ? g.appliedIds : g.proposalIds).push(cs.id);
       map.set(f.filePath, g);

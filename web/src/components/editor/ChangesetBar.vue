@@ -51,7 +51,7 @@ const draftCount = path => Object.keys(store.reviewDrafts.get(path)?.edits || {}
 const hasDraftConflict = computed(() => fileGroups.value.some(g => g.changesetIds.length && store.reviewDrafts.get(g.filePath)?.stale));
 const editableReview = computed(() => {
   const dr = store.diffReview;
-  return dr?.applied && dr.reviewProof && dr.filePath === store.activeFile && dr.hunks.some(h => h.adds)
+  return (dr?.applied || dr?.proposalId) && dr.reviewProof && dr.filePath === store.activeFile && dr.hunks.some(h => h.adds)
     && !store.editingLocked && !store.diffReviewSyncing && !store.reviewDrafts.get(dr.filePath)?.stale;
 });
 
@@ -102,7 +102,7 @@ function resolveAll(action, group = null) {
   const groups = group ? [group] : fileGroups.value;
   const edited = groups.filter(g => g.changesetIds.length).map(g => g.filePath);
   const reverting = action === 'revert';
-  const acceptingMcp = !reverting && groups.some(g => g.proposalIds.some(id => mcpIds.value.has(id)));
+  const compileMcp = groups.some(g => (!reverting || g.partiallyAccepted) && g.proposalIds.some(id => mcpIds.value.has(id)));
   const scope = group ? `「${group.filePath}」的修改` : '全部待审修改';
   const message = (reverting ? '已撤销' : '已应用') + scope;
   return run(async () => {
@@ -116,7 +116,7 @@ function resolveAll(action, group = null) {
     }
     const done = await store.resolvePendingChangesets(action, { filePath: group?.filePath, isActive: active });
     if (done === false || !active()) return false;
-    if (acceptingMcp) emit('mcp-applied');
+    if (compileMcp) emit('mcp-applied');
     if (!edited.length) return;
     if (!group || store.diffReview?.filePath === group.filePath) store.closeDiffReview();
     if (!reverting) return;
@@ -134,7 +134,7 @@ function resolveAll(action, group = null) {
 }
 
 function openTextDetails(group) {
-  if (group.proposalIds.length) return openProposals(group);
+  if (group.proposalIds.length && !canReviewMcp(group)) return openProposals(group);
   if (reviewingFile(group)) store.openFile(group.filePath);
   else return openDiff(group);
 }
@@ -145,12 +145,15 @@ async function openDiff(g) {
   if (g.binary || operationBusy.value) return;
   let ok;
   try {
-    ok = await store.openDiffReview(g.appliedIds, g.filePath, true);
+    ok = canReviewMcp(g)
+      ? await store.openDiffReview([g.mcpId], g.filePath, false)
+      : await store.openDiffReview(g.appliedIds, g.filePath, true);
   } catch (e) {
     ui.error(e.message || '进入审阅失败');
     return;
   }
   if (ok === false) ui.toast('该文件没有待确认的修改');
+  return ok;
 }
 
 const resolveBinary = (g, accept) => run(() => store.resolvePendingChangesets(accept ? 'accept' : 'revert', {
@@ -160,10 +163,26 @@ const resolveBinary = (g, accept) => run(() => store.resolvePendingChangesets(ac
 const reviewLocked = computed(() => store.editingLocked || store.diffReviewSyncing || (store.diffReview?.hunkIdx ?? -1) < 0
   || store.diffReview?.filePath !== store.activeFile || store.reviewDrafts.get(store.diffReview?.filePath)?.stale);
 
-const reviewingFile = (g) => g.appliedIds.length > 0 && store.diffReview?.filePath === g.filePath;
+const canReviewMcp = g => DESKTOP && !!g?.mcpId && g.changesetIds.length === 1 && !g.binary && !g.fileReviews.length;
+const reviewingFile = g => store.diffReview?.filePath === g.filePath && (store.diffReview.proposalId
+  ? store.diffReview.proposalId === g.mcpId : g.appliedIds.length > 0);
+async function resolveHunk(g, action, event) {
+  if (event.detail > 1 || operationBusy.value || reviewLocked.value) return;
+  const { projectId, projectVersion } = store;
+  const dr = store.diffReview;
+  const done = await store.resolveCurrentHunk(action);
+  if (done && dr?.proposalId && (action === 'accept' || g.partiallyAccepted)
+    && store.isCurrentProject(projectId, projectVersion) && (context?.active.value ?? true)
+    && !fileGroups.value.some(f => f.filePath === g.filePath && f.mcpId === dr.proposalId)) emit('mcp-applied');
+}
 
 // 未应用提案在对话框中展示应用前后的差异。
 const proposalReview = ref({ visible: false, filePath: '', loading: false, items: [] });
+const dialogGroup = computed(() => fileGroups.value.find(g => g.filePath === proposalReview.value.filePath));
+async function reviewFromDialog() {
+  const request = proposalRequest;
+  if (canReviewMcp(dialogGroup.value) && await openDiff(dialogGroup.value) && request === proposalRequest) closeProposals();
+}
 let proposalRequest = 0;
 function closeProposals() {
   ++proposalRequest;
@@ -206,7 +225,7 @@ async function openProposals(g, updated = false) {
 }
 async function resolveProposal(item, accept) {
   const request = proposalRequest;
-  const acceptingMcp = accept && mcpIds.value.has(item.id);
+  const acceptingMcp = (accept || dialogGroup.value?.partiallyAccepted) && mcpIds.value.has(item.id);
   const filePath = proposalReview.value.filePath;
   const submit = accept
     ? () => store.acceptChangeset(item.id, filePath, item.proposalRevision, item.reviewedContentHash)
@@ -251,7 +270,7 @@ const reviewStats = computed(() => {
   return { adds, dels };
 });
 const displayCounts = (g) => {
-  if (g.applied && reviewingFile(g)) return reviewStats.value;
+  if (reviewingFile(g)) return reviewStats.value;
   // 优先用按审阅基线重算的真实数量（与进入审查后的口径一致）
   const real = g.applied && trueCounts.value[g.filePath];
   return real || { adds: g.adds, dels: g.dels };
@@ -308,7 +327,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
     || (target.fileReviews.length && target.changesetIds.length);
   if (!req.filePath && multipleRows) fileReview.value?.showQueue();
   else if (target.fileReviews.length) fileReview.value?.open(target.fileReviews[0]);
-  else if (target.proposalIds.length) await openProposals(target);
+  else if (target.proposalIds.length) await openTextDetails(target);
 });
 </script>
 
@@ -325,6 +344,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
       </button>
       <span class="cs-title">合并更改</span>
       <span v-if="editableReview" class="muted cs-mode" title="红色原文和未改动的行只读。手改草稿保留后才写入正文并参与编译。">仅绿色区域可编辑</span>
+      <span v-else-if="fileGroups.some(canReviewMcp)" class="muted cs-mode">MCP 修改保留后写入</span>
       <span v-else-if="!fileReviews.length" class="muted cs-mode">{{ fileGroups.some((g) => !g.applied) ? '含待应用提案' : '已应用，待审阅' }}</span>
       <span v-if="deleteCount" class="cs-mode dels">待删除 {{ deleteCount }} 个文件</span>
       <span v-if="!deleteCount || deleteCount !== fileGroups.length || totals.adds || totals.dels" class="cs-summary muted">共 {{ fileGroups.length }} 个文件<template v-if="totals.adds || totals.dels"> · <span class="adds mono">+{{ totals.adds }}</span> <span class="dels mono">-{{ totals.dels }}</span></template></span>
@@ -345,7 +365,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
       </span>
       <span v-if="g.externalAgents" class="agent-source muted" :title="g.externalAgents.join('、')">外部 · {{ g.externalAgents.join('、') }}</span>
       <el-tag v-for="item in g.fileReviews" :key="item.id" size="small" :type="item.kind === 'delete' ? 'danger' : 'warning'" effect="plain" class="badge">{{ item.applied ? '已' : '待' }}{{ fileReviewLabel(item.kind) }}</el-tag>
-      <el-tag v-if="g.changesetIds.length" size="small" type="warning" effect="plain" class="badge">{{ g.applied ? '已应用' : g.appliedIds.length ? '部分待应用' : '待应用' }}</el-tag>
+      <el-tag v-if="g.changesetIds.length" size="small" type="warning" effect="plain" class="badge">{{ g.partiallyAccepted ? '部分已保留' : canReviewMcp(g) ? '待审阅' : g.applied ? '已应用' : g.appliedIds.length ? '部分待应用' : '待应用' }}</el-tag>
       <span v-if="!g.changesetIds.length" class="muted">{{ reviewSize(g.fileReviews[0]) }}</span>
       <span v-else-if="g.binary" class="muted">二进制文件 · {{ fmtBytes(g.beforeBytes ?? 0) }} <UiIcon name="forward" /> {{ fmtBytes(g.afterBytes ?? 0) }}</span>
       <template v-else><span class="adds mono">+{{ displayCounts(g).adds }}</span><span class="dels mono">-{{ displayCounts(g).dels }}</span></template>
@@ -363,20 +383,22 @@ watch(() => store.proposalReviewRequest, async (req) => {
         </span>
         <button class="rev-btn" :disabled="operationBusy || store.diffReviewSyncing" title="下一处修改" aria-label="下一处修改" @click="store.navDiffHunk(1)"><UiIcon name="right" /></button>
       </span>
-      <span v-if="reviewingFile(g) && store.diffReview?.applied && store.diffReview?.hunks?.length" class="hunk-actions">
+      <span v-if="reviewingFile(g) && store.diffReview?.hunks?.length" class="hunk-actions">
         <el-button size="small" type="primary" plain title="保留当前修改，包括这处手改的内容"
-          :disabled="operationBusy || reviewLocked" @click="store.saveCurrentHunk()">保留此修改</el-button>
+          :disabled="operationBusy || reviewLocked" @click="resolveHunk(g, 'accept', $event)">保留此修改</el-button>
         <el-button size="small" type="warning" plain title="撤销这处 AI 修改和手改草稿，恢复原文"
-          :disabled="operationBusy || reviewLocked" @click="store.revertCurrentHunk()">撤销此修改</el-button>
+          :disabled="operationBusy || reviewLocked" @click="resolveHunk(g, 'revert', $event)">撤销此修改</el-button>
       </span>
       <el-button v-if="!g.binary && g.appliedIds.length && !reviewingFile(g)" size="small" :disabled="operationBusy" @click="openDiff(g)">{{ g.proposalIds.length ? '审查已应用' : '审查' }}</el-button>
       <el-button v-if="!g.manualOnly && !g.binary && g.proposalIds.length" size="small" type="primary" plain :disabled="operationBusy" @click="applyForInlineReview(g)">逐条审查</el-button>
+      <el-button v-if="canReviewMcp(g) && !reviewingFile(g)" size="small" type="primary" plain :disabled="operationBusy" @click="openDiff(g)">逐条审查</el-button>
+      <span v-if="canReviewMcp(g) && reviewingFile(g) && !store.diffReview.hunks.length" class="muted">无文本差异，请按文件确认</span>
       <el-button v-if="g.proposalIds.length === 1 && mcpIds.has(g.proposalIds[0])" size="small" :disabled="operationBusy" @click="draftId = g.proposalIds[0]">草稿 PDF</el-button>
       <el-button v-if="g.proposalIds.length" size="small" :disabled="operationBusy" @click="openProposals(g)">审查提案</el-button>
       <ReviewRowActions v-if="g.fileReviews.length === 1" :item="g.fileReviews[0]" :busy="operationBusy" details
         @open="fileReview.open($event)" @resolve="(action, item) => fileReview.decide(action, item)" />
       <el-button v-else-if="g.fileReviews.length" size="small" type="primary" plain :disabled="operationBusy" @click="fileReview.open(g.fileReviews[0])">审核{{ g.fileReviews.length > 1 ? '文件' : fileReviewLabel(g.fileReviews[0].kind) }}</el-button>
-      <ReviewRowActions v-else-if="!g.binary && !reviewingFile(g)" :item="g" :busy="operationBusy" @resolve="resolveAll" />
+      <ReviewRowActions v-else-if="!g.binary && (!reviewingFile(g) || (g.mcpId && !store.diffReview.hunks.length))" :item="g" :busy="operationBusy" @resolve="resolveAll" />
     </div>
     </div>
   </div>
@@ -390,11 +412,14 @@ watch(() => store.proposalReviewRequest, async (req) => {
         <span v-if="item.binary" class="muted">二进制文件 · {{ fmtBytes(item.beforeBytes ?? 0) }} <UiIcon name="forward" /> {{ fmtBytes(item.afterBytes ?? 0) }}</span>
         <template v-else><span class="adds mono">+{{ item.adds }}</span><span class="dels mono">-{{ item.dels }}</span></template>
         <el-button v-if="mcpIds.has(item.id)" size="small" :disabled="operationBusy" @click="draftId = item.id">草稿 PDF</el-button>
-        <el-button size="small" :disabled="operationBusy" @click="resolveProposal(item, false)">放弃此提案</el-button>
+        <el-button v-if="canReviewMcp(dialogGroup) && item.id === dialogGroup.mcpId" size="small" type="primary" plain :disabled="operationBusy" @click="reviewFromDialog">逐条审查</el-button>
+        <el-button size="small" :disabled="operationBusy || store.reviewDrafts.get(proposalReview.filePath)?.proposalId === item.id" @click="resolveProposal(item, false)">放弃此提案</el-button>
         <el-button v-if="!item.manualOnly && !item.binary && !item.reviewedContentHash" size="small" type="primary" plain :disabled="operationBusy" @click="applyProposalItemForReview(item)">应用并逐条审查</el-button>
-        <el-button type="primary" size="small" :disabled="operationBusy" @click="resolveProposal(item, true)">应用此提案</el-button>
+        <el-button type="primary" size="small" :disabled="operationBusy || store.reviewDrafts.get(proposalReview.filePath)?.proposalId === item.id" @click="resolveProposal(item, true)">应用此提案</el-button>
       </div>
-      <p v-if="item.manualOnly" class="muted proposal-note">提案尚未写入项目。请核对下方差异，再选择应用或放弃。</p>
+      <p v-if="store.reviewDrafts.get(proposalReview.filePath)?.proposalId === item.id" class="muted proposal-note">此预览不含手改草稿。请返回逐条审查或在合并更改栏处理。</p>
+      <p v-else-if="canReviewMcp(dialogGroup)" class="muted proposal-note">仅显示待审修改。逐条审查时可编辑绿色内容，保留后写入。</p>
+      <p v-else-if="item.manualOnly" class="muted proposal-note">提案尚未写入项目。请核对下方差异，再选择应用或放弃。</p>
       <p v-else-if="item.reviewedContentHash" class="muted proposal-note">这处正文也已被编辑，应用将写入下方展示的内容。</p>
       <div v-if="!item.binary" class="proposal-diff" aria-label="提案只读差异">
         <div v-for="(row, index) in item.rows" :key="index" class="proposal-row" :class="row.type">

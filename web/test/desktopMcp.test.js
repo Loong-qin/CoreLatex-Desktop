@@ -301,7 +301,7 @@ it('previews the MCP snapshot and diff without applying, then approves only the 
   const raw = vi.spyOn(api, 'raw').mockResolvedValue({ blob: async () => ({ arrayBuffer: async () => new ArrayBuffer(1) }) });
   mount(ChangesetBar, { onMcpApplied: applied });
   expect(root.textContent).toContain('CoreLatex MCP');
-  expect(button('逐条审查')).toBeUndefined();
+  expect(button('逐条审查', root)?.disabled).toBe(false);
   expect(await editor.applyProposalForReview([9], 'main.tex')).toBe(false);
   await click('草稿 PDF', root);
   expect(raw).toHaveBeenCalledWith(endpoint + '/proposals/9/pdf', expect.objectContaining({ cache: 'no-store' }));

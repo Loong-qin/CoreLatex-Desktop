@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue';
 import { api } from '../api.js';
 
 // Only the routed editor owns the next task. A cached editor, the last saved
@@ -9,6 +9,13 @@ export function useDesktopMcpWorkspace(activeSession, sessions) {
   const snapshot = () => ({
     activeProjectId: activeSession.value?.publicId ?? null,
     openProjectIds: sessions.map(session => session.publicId),
+    // Only the relative path is a hint. The task reads and validates the
+    // file in its own locked project, never the editor's selection or text.
+    activeFiles: Object.fromEntries(sessions.flatMap(({ publicId, editor }) => {
+      const { activeFile, diffReview } = editor;
+      return editor.projectId === publicId && activeFile && !(diffReview?.missing && diffReview.filePath === activeFile)
+        ? [[publicId, activeFile]] : [];
+    })),
   });
   async function sync() {
     clearTimeout(retry);
@@ -40,6 +47,7 @@ export function useDesktopMcpWorkspace(activeSession, sessions) {
   const followChange = ref(0);
   return {
     sync,
+    awaitingAnswer: shallowReactive(new Set()),
     notifyFollowChange() { followChange.value++; },
     onFollowChange(callback) { watch(followChange, callback, { flush: 'sync' }); },
   };

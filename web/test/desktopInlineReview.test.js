@@ -20,6 +20,8 @@ vi.mock('../src/components/editor/FilePreview.vue', () => ({ default: () => null
 
 const projectId = 'inline-review';
 const filePath = 'main.tex';
+const otherPath = 'other.tex';
+const proposalId = 9;
 const url = `/api/projects/${projectId}`;
 let app, pinia;
 afterEach(() => {
@@ -29,7 +31,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function openReview(base, current, { reviewProof = 'proof-7', viewMode = 'code' } = {}) {
+async function openReview(base, current, { reviewProof = 'proof-7', viewMode = 'code', staged = false, missing = false } = {}) {
   // CodeMirror measures the selection even though jsdom has no layout engine.
   vi.spyOn(document, 'createRange').mockImplementation(() => Object.assign(new Range(), {
     getClientRects: () => [], getBoundingClientRect: () => new DOMRect(),
@@ -39,13 +41,22 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
   const ui = useUiStore(pinia);
   vi.spyOn(ui, 'toast').mockImplementation(() => {});
   vi.spyOn(ui, 'confirm').mockResolvedValue(true);
-  const pending = [{ id: 1, status: 'pending', applied: true, files: [{ filePath, status: 'pending' }] }];
-  let snapshot = { base, current, pending: true, revision: 7, reviewProof };
-  vi.spyOn(api, 'raw').mockImplementation(async () => new Response(snapshot.current, {
-    headers: { 'X-File-Revision': `disk-${snapshot.revision}` },
-  }));
+  const pending = [{
+    id: staged ? proposalId : 1, status: 'pending', applied: !staged,
+    ...(staged && { externalAgent: 'CoreLatex MCP', manualOnly: true, proposalRevision: 0 }),
+    files: [{ filePath, status: 'pending', applied: !staged, adds: 2, dels: missing ? 0 : 2 }],
+  }];
+  const reviewPath = `${url}/review/base?file=${filePath}` + (staged ? `&proposalId=${proposalId}` : '');
+  let snapshot = { base, current, pending: true, revision: 7, reviewProof, ...(staged && { proposalId, missing }) };
+  vi.spyOn(api, 'raw').mockImplementation(async path => {
+    if (path === `${url}/file?path=${otherPath}&text=1`) return new Response('other\n', { headers: { 'X-File-Revision': 'other' } });
+    if (snapshot.missing) throw Object.assign(new Error('文件不存在'), { status: 404 });
+    return new Response(staged ? snapshot.base : snapshot.current, {
+      headers: { 'X-File-Revision': `disk-${snapshot.revision}` },
+    });
+  });
   vi.spyOn(api, 'get').mockImplementation(async path => {
-    if (path === `${url}/review/base?file=${filePath}`) return { ...snapshot };
+    if (path === reviewPath) return { ...snapshot };
     if (path === `${url}/changesets?status=pending`) return { changesets: snapshot.pending ? pending : [] };
     if (path === `${url}/tree?excludeWorkspace=1`) return { tree: [{ path: filePath }] };
     throw new Error(`Unexpected GET ${path}`);
@@ -54,7 +65,7 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
   editor.projectId = projectId;
   editor.pendingChangesets = pending;
   editor.viewMode = viewMode;
-  editor.openFile(filePath);
+  editor.openFile(missing ? otherPath : filePath);
   const root = document.createElement('div');
   app = createApp(() => [h(ChangesetBar), editor.viewMode === 'code' && h(CodeEditor)]).use(pinia).use(ElementPlus);
   app.mount(root);
@@ -67,7 +78,7 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
   };
   if (viewMode === 'code') await vi.waitFor(() => expect(editorRuntime.view).toBeTruthy());
   else expect(editorRuntime.view).toBeNull();
-  click('审查');
+  click(staged ? '逐条审查' : '审查');
   await vi.waitFor(() => expect(root.querySelector('.cm-diff-add, .cm-diff-del-widget')).toBeTruthy());
   const view = editorRuntime.view;
   const text = () => view.state.doc.toString();
@@ -78,17 +89,20 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
     view.dispatch({ ...view.state.replaceSelection(insert), userEvent: 'input.type' });
     await nextTick();
   }
-  function setSnapshot(nextCurrent, nextBase = nextCurrent) {
+  function setSnapshot(nextCurrent, nextBase = nextCurrent, stillMissing = false) {
     const revision = snapshot.revision + 1;
     snapshot = { current: nextCurrent, base: nextBase, pending: nextBase !== nextCurrent,
+      ...(staged && { proposalId, missing: stillMissing }),
       revision, reviewProof: `proof-${revision}` };
   }
-  async function decide(label, nextCurrent, nextBase) {
+  async function decide(label, nextCurrent, nextBase, stillMissing) {
     const before = post.mock.calls.length;
-    post.mockImplementationOnce(async path => {
-      setSnapshot(nextCurrent, nextBase);
+    post.mockImplementationOnce(async (path, body) => {
+      setSnapshot(nextCurrent, nextBase, stillMissing);
       const changesets = snapshot.pending ? pending : [];
       const result = { ...snapshot, filePath, resolved: true };
+      if (staged && path.endsWith('/resolve-batch')) return { ok: true, results: [], changesets,
+        proposalResults: [{ id: proposalId, filePath, expectedRevision: 0, status: body.action === 'accept' ? 'accepted' : 'reverted' }] };
       return path === `${url}/review/resolve-batch`
         ? { ok: true, results: [result], changesets } : { ...result, changesets };
     });
@@ -478,4 +492,195 @@ it.each(['accept', 'revert'])('submits edits only when keeping all pending chang
   expect(editor.diffReview).toBeNull();
   await desktopFiles.flush(projectId);
   expect(post).toHaveBeenCalledTimes(1);
+});
+
+it.each(['active', 'closed', 'discard'])('uses only signed inline edits in an MCP batch (%s)', async scenario => {
+  const base = 'before\n', current = 'after\n';
+  const { editor, replace, text, decide, post } = await openReview(base, current, { staged: true });
+  await replace('after', 'final');
+  if (scenario === 'closed') {
+    editor.closeDiffReview();
+    await nextTick();
+    expect(text()).toBe(base);
+  }
+  const accept = scenario !== 'discard', expected = accept ? 'final\n' : base;
+  const [, body] = await decide(accept ? '全部应用' : '全部撤销', expected);
+  expect(body.files).toEqual([]);
+  expect(body.proposals).toEqual([{ id: proposalId, filePath, expectedRevision: 0, ...(accept && {
+    current, revision: 7, reviewProof: 'proof-7',
+    edits: [{ baseFrom: 1, baseTo: 1, docFrom: 1, docTo: 1, editedText: 'final\n' }],
+  }) }]);
+  expect(editor.reviewDrafts.size).toBe(0);
+  expect(editor.diffReview).toBeNull();
+  expect(text()).toBe(expected);
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('blocks batch approval after the MCP baseline changes while reading a hand-edited draft', async () => {
+  const { editor, replace, post, setSnapshot } = await openReview('before\n', 'after\n', { staged: true });
+  await replace('after', 'mine');
+  setSnapshot('after\n', 'edited\n');
+  await expect(editor.resolvePendingChangesets('accept')).rejects.toThrow('已变化');
+  expect(post).not.toHaveBeenCalled();
+  expect(editor.reviewDrafts.get(filePath).edits).toEqual({ 0: 'mine\n' });
+});
+
+it('accepts one hand-edited MCP hunk, keeps the other draft staged, and rejects it without writing it', async () => {
+  const base = 'head\r\nold A\r\nmiddle\r\nold B\r\ntail\r\n';
+  const current = base.replace('old A', 'new A').replace('old B', 'new B');
+  const { editor, view, text, replace, decide, post } = await openReview(base, current, { staged: true });
+  const file = desktopFiles.get(projectId, filePath);
+  expect(editor.diffReview).toMatchObject({ applied: false, proposalId, hunkIdx: 0, waitingForRoom: false });
+  expectCurrent(view, ['old A\r'], ['new A\r']);
+  expect(text()).toBe(current);
+  await replace('head', 'not editable');
+  expect(text()).toBe(current);
+  await replace('new B', 'later');
+  await replace('new A', 'first\nsecond');
+  await desktopFiles.flushAll();
+  expect(text()).toBe('head\r\nfirst\r\nsecond\r\nmiddle\r\nlater\r\ntail\r\n');
+  expect(file).toMatchObject({ text: base, dirty: false });
+  expect(post).not.toHaveBeenCalled();
+
+  const nextBase = base.replace('old A', 'first\r\nsecond');
+  const nextCurrent = nextBase.replace('old B', 'new B');
+  const [path, body] = await decide('保留此修改', nextCurrent, nextBase);
+  expect(path).toBe(`${url}/review/hunk`);
+  expect(body).toMatchObject({ proposalId, file: filePath, action: 'accept', revision: 7, reviewProof: 'proof-7',
+    base, current, baseFrom: 2, baseTo: 2, docFrom: 2, docTo: 2, editedText: 'first\r\nsecond\r\n' });
+  expect(file).toMatchObject({ text: nextBase, dirty: false });
+  expect(editor.diffReviewSyncing).toBe(false);
+  expect(editor.diffReview.hunks).toHaveLength(1);
+  expect(editor.reviewDrafts.get(filePath).edits).toEqual({ 0: 'later\r\n' });
+  expectCurrent(view, ['old B\r'], ['later\r']);
+  expect(text()).toBe(nextCurrent.replace('new B', 'later'));
+
+  const [, rejected] = await decide('撤销此修改', nextBase);
+  expect(rejected).toMatchObject({ proposalId, action: 'revert', revision: 8, reviewProof: 'proof-8',
+    base: nextBase, current: nextCurrent, baseFrom: 5, baseTo: 5, docFrom: 5, docTo: 5 });
+  expect(rejected).not.toHaveProperty('editedText');
+  expect(editor.diffReview).toBeNull();
+  expect(text()).toBe(nextBase);
+  expect(undo(view)).toBe(false);
+  await desktopFiles.flushAll();
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
+it('restores only disk text after switching tabs and leaving a staged MCP review', async () => {
+  const base = 'head\nold\n';
+  const { editor, view, replace, click, findButton, root, post } = await openReview(base, 'head\nnew\n', { staged: true });
+  await replace('new', 'draft');
+  editor.openFile(otherPath);
+  await vi.waitFor(() => expect(editorRuntime.filePath).toBe(otherPath));
+  expect(editorRuntime.getDocText()).toBe('other\n');
+  expect(findButton('保留此修改').disabled).toBe(true);
+  editor.openFile(filePath);
+  await nextTick();
+  expect(editorRuntime.view).toBe(view);
+  expect(editorRuntime.getDocText()).toBe('head\ndraft\n');
+  editor.viewMode = 'visual';
+  await nextTick();
+  expect(editorRuntime.view).toBeNull();
+  expect(desktopFiles.get(projectId, filePath)).toBeUndefined();
+  editor.viewMode = 'code';
+  await vi.waitFor(() => expect(root.querySelector('.cm-diff-add')).toBeTruthy());
+  expect(editorRuntime.getDocText()).toBe('head\ndraft\n');
+  click('退出审阅');
+  await nextTick();
+  expect(editorRuntime.getDocText()).toBe(base);
+  expect(undo(editorRuntime.view)).toBe(false);
+  await desktopFiles.flushAll();
+  expect(post).not.toHaveBeenCalled();
+  expect(desktopFiles.get(projectId, filePath)).toMatchObject({ dirty: false, text: base });
+  editorRuntime.view.dispatch({ changes: { from: 0, insert: 'normal ' }, userEvent: 'input.type' });
+  await desktopFiles.flushAll();
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls[0][0]).toBe(`${url}/files`);
+  expect(post.mock.calls[0][1]).toMatchObject({ content: 'normal ' + base, expectedRevision: 'disk-7' });
+});
+
+it('locks a staged review on a conflicting disk refresh and restores the external change on exit', async () => {
+  const { editor, view, text, replace, click, findButton, post } = await openReview('old\n', 'new\n', { staged: true });
+  await replace('new', 'draft');
+  api.raw.mockResolvedValueOnce(new Response('external\n', { headers: { 'X-File-Revision': 'external' } }));
+  await desktopFiles.refresh(projectId, filePath);
+  await nextTick();
+  expect(editor.diffReviewSyncing).toBe(true);
+  expect(view.state.readOnly).toBe(true);
+  expect(findButton('保留此修改').disabled).toBe(true);
+  await replace('draft', 'overwrite');
+  expect(text()).toBe('draft\n');
+  click('退出审阅');
+  await nextTick();
+  expect(text()).toBe('external\n');
+  await desktopFiles.flushAll();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it.each(['exit', 'close', 'revert'])('drops a virtual MCP tab without creating a file on %s', async action => {
+  const { editor, root, replace, click, decide, post } = await openReview('', 'new\n', { staged: true, missing: true });
+  await replace('new', 'draft');
+  const file = desktopFiles.get(projectId, filePath);
+  expect(file).toMatchObject({ missing: true, revision: null, text: '', dirty: false });
+  editor.saveViewState();
+  expect(editor.restoreViewState()).toMatchObject({ file: otherPath, openFiles: [otherPath] });
+  await desktopFiles.flushAll();
+  expect(post).not.toHaveBeenCalled();
+  if (action === 'exit') click('退出审阅');
+  else if (action === 'close') root.querySelector(`[aria-label="关闭 ${filePath}"]`).click();
+  else {
+    const [path, body] = await decide('撤销此修改', '', '', true);
+    expect(path).toBe(`${url}/review/hunk`);
+    expect(body).toMatchObject({ proposalId, action: 'revert', base: '', current: 'new\n' });
+    expect(body).not.toHaveProperty('editedText');
+  }
+  await vi.waitFor(() => expect(editorRuntime.filePath).toBe(otherPath));
+  expect(editor.diffReview).toBeNull();
+  expect(editor.openFiles).toEqual([otherPath]);
+  expect(desktopFiles.get(projectId, filePath)).toBeUndefined();
+  await desktopFiles.flushAll();
+  expect(post).toHaveBeenCalledTimes(action === 'revert' ? 1 : 0);
+});
+
+it('locks a proposed creation when an external program creates even an empty file', async () => {
+  const { editor, view, findButton, post } = await openReview('', 'new\n', { staged: true, missing: true });
+  api.raw.mockResolvedValueOnce(new Response('', { headers: { 'X-File-Revision': 'external' } }));
+  await desktopFiles.refresh(projectId, filePath);
+  await nextTick();
+  expect(editor.diffReviewSyncing).toBe(true);
+  expect(view.state.readOnly).toBe(true);
+  expect(findButton('保留此修改').disabled).toBe(true);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('reopens a newly accepted file when the initial disk refresh fails', async () => {
+  const { decide, post } = await openReview('', 'new\n', { staged: true, missing: true });
+  api.raw.mockRejectedValueOnce(new Error('读取失败'));
+  await decide('保留此修改', 'new\n');
+  await vi.waitFor(() => expect(editorRuntime.getDocText()).toBe('new\n'));
+  expect(desktopFiles.get(projectId, filePath)).toMatchObject({ text: 'new\n', revision: 'disk-8' });
+  expect(editorRuntime.view.state.readOnly).toBe(false);
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('promotes a new MCP file to a normal editable tab only after a successful keep and disk refresh', async () => {
+  const { editor, view, text, replace, decide, post } = await openReview('', 'new\n', { staged: true, missing: true });
+  await replace('new', 'created');
+  await desktopFiles.flushAll();
+  expect(post).not.toHaveBeenCalled();
+  const [path, body] = await decide('保留此修改', 'created\n');
+  expect(path).toBe(`${url}/review/hunk`);
+  expect(body).toMatchObject({ proposalId, action: 'accept', base: '', current: 'new\n', editedText: 'created\n' });
+  expect(editor.diffReview).toBeNull();
+  expect(editor.activeFile).toBe(filePath);
+  expect(editor.tree).toContainEqual({ path: filePath });
+  expect(desktopFiles.get(projectId, filePath)).toMatchObject({ missing: false, text: 'created\n', revision: 'disk-8' });
+  expect(text()).toBe('created\n');
+  expect(view.state.readOnly).toBe(false);
+  expect(undo(view)).toBe(false);
+  view.dispatch({ changes: { from: 0, insert: 'normal ' }, userEvent: 'input.type' });
+  await desktopFiles.flushAll();
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1][0]).toBe(`${url}/files`);
+  expect(post.mock.calls[1][1]).toMatchObject({ content: 'normal created\n', expectedRevision: 'disk-8' });
 });

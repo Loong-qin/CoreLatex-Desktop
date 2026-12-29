@@ -16,7 +16,7 @@ import { useDesktopUpdatesStore } from '../src/stores/desktopUpdates.js';
 vi.mock('../src/lib/platform.js', () => ({ DESKTOP: true }));
 vi.mock('#editor-files', () => import('../src/lib/desktopFiles.js'));
 
-let pinia, app, root, router, workspace, editors, report, grant, follow, revision, get;
+let pinia, app, root, router, workspace, editors, report, grant, follow, revision, get, activities;
 const workspacePath = '/api/desktop/mcp/workspace';
 const projects = ['A', 'B'].map(publicId => ({ publicId, name: '论文 ' + publicId }));
 const disabled = { enabled: false, mode: null, active: false };
@@ -60,6 +60,7 @@ beforeEach(() => {
     { path: '/project/:id', name: 'editor', component: editorView },
   ] });
   editors = {};
+  activities = {};
   follow = { ...disabled, lockedProjects: [] };
   revision = { A: 0, B: 0 };
   report = vi.fn().mockResolvedValue({});
@@ -67,7 +68,10 @@ beforeEach(() => {
   vi.spyOn(api, 'post').mockImplementation((path, body) =>
     path === workspacePath ? report(body) : grant(path, body));
   get = vi.spyOn(api, 'get').mockImplementation(async path => {
-    if (path.endsWith('/desktop-mcp')) return { ...disabled, follow, revision: revision[path.split('/')[3]] };
+    if (path.endsWith('/desktop-mcp')) {
+      const id = path.split('/')[3];
+      return { ...disabled, follow, revision: revision[id], activities: activities[id] };
+    }
     if (path.includes('view=all')) return { projects: projects.map(p => ({ ...p, archived: true })) };
     if (path.includes('view=archived')) return { projects: [] };
     if (path.includes('/changesets?')) return { changesets: [] };
@@ -125,6 +129,101 @@ it('does not present the saved active tab as a current project when restoring on
   await mount('/');
   expect(latest()).toMatchObject({ activeProjectId: null, openProjectIds: ['A', 'B'] });
   expect(report.mock.calls.every(([body]) => body.activeProjectId === null)).toBe(true);
+});
+
+it('sends one active file path per open project, excluding selections and uncreated files', async () => {
+  await mount('/project/A');
+  editors.A.openFile('chapters/绪论.tex');
+  editors.A.selection = { text: 'private selection' };
+  await visit('/project/B');
+  editors.B.openFile('book.bib');
+  await tick();
+  expect(latest()).toEqual({ sequence: expect.any(Number), activeProjectId: 'B', openProjectIds: ['A', 'B'],
+    activeFiles: { A: 'chapters/绪论.tex', B: 'book.bib' } });
+  editors.B.diffReview = { filePath: 'virtual.tex', proposalId: 9, missing: true };
+  editors.B.openFile('virtual.tex');
+  await tick();
+  expect(latest().activeFiles).toEqual({ A: 'chapters/绪论.tex' });
+  editors.B.diffReview.missing = false;
+  await tick();
+  expect(latest().activeFiles.B).toBe('virtual.tex');
+  await workspace.closeProject(projects[0]);
+  await tick();
+  expect(latest().activeFiles).toEqual({ B: 'virtual.tex' });
+});
+
+it('requires separate opt-in for extended tools per scope and clears copies when permissions change', async () => {
+  await mount('/project/A');
+  await click('MCP 插件');
+  const box = () => document.querySelector('input[name=mcp-extended]');
+  expect(box().checked).toBe(false);
+  expect(document.querySelector('.tool-notice')).toBeNull();
+  box().click();
+  await tick();
+  expect(document.querySelector('.tool-notice').textContent).toContain('消耗已配置模型的额度');
+  expect(document.querySelector('.tool-notice').textContent).not.toContain('安装依赖');
+  grant.mockImplementationOnce(async () => {
+    follow = { enabled: true, mode: 'read', active: false, extended: true, lockedProjects: [] };
+    return { ...disabled, follow, revision: 0, config: { mcpServers: { corelatex: {} } } };
+  });
+  await click('开启自动跟随');
+  expect(grant).toHaveBeenCalledWith('/api/projects/A/desktop-mcp?scope=follow', { mode: 'read', extended: true });
+  expect(document.body.textContent).toContain('复制 MCP 配置');
+  box().click();
+  await tick();
+  expect(document.querySelector('.tool-notice')).toBeTruthy();
+  expect(document.body.textContent).not.toContain('复制 MCP 配置');
+  expect(document.body.textContent).toContain('重置配置');
+  document.querySelector('input[value=project]').click();
+  await tick();
+  expect(box().checked).toBe(false);
+  document.querySelector('input[value=repair]').click();
+  box().click();
+  await tick();
+  expect(document.querySelector('.tool-notice').textContent).toContain('脚本受系统设置限制');
+  document.querySelector('input[value=follow]').click();
+  await tick();
+  expect(box().checked).toBe(true);
+  expect(root.querySelector('.mcp-trigger').title).toContain('只读 · 完整工具');
+  follow = { ...follow, extended: false };
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(box().checked).toBe(false);
+});
+
+it('shows progress and answers only in the project of the waiting MCP task', async () => {
+  follow = { enabled: true, mode: 'read', active: true, extended: true, lockedProjects: ['论文 A'] };
+  await mount('/project/A');
+  const task = { taskId: 'one', scope: 'follow', summary: '核对引用' };
+  activities.A = [task];
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(root.querySelector('.mcp-trigger').textContent).toContain('核对引用');
+  await visit('/project/B');
+  const prompt = { questionId: 'first', question: '参考文献格式？', options: ['APA', 'MLA'] };
+  activities.A = [{ ...task, prompt }];
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(workspace.projects.value.find(p => p.publicId === 'A').awaitingAnswer).toBe(true);
+  expect(root.querySelector('.mcp-trigger').textContent).not.toContain('待回答');
+  await click('MCP 插件');
+  expect(document.querySelector('.mcp-task')).toBeNull();
+  await visit('/project/A');
+  await click('MCP · 待回答');
+  expect(document.querySelector('.mcp-task').textContent).toContain('参考文献格式？');
+  grant.mockImplementationOnce(() => {
+    activities.A = [{ ...task, prompt: { questionId: 'second', question: '作者姓名？' } }];
+    return { ok: true };
+  });
+  await click('APA');
+  expect(grant).toHaveBeenCalledWith('/api/projects/A/desktop-mcp/answer', { taskId: 'one', questionId: 'first', answer: 'APA' });
+  const input = document.querySelector('.mcp-task textarea');
+  input.value = '张三';
+  input.dispatchEvent(new Event('input'));
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(input.value).toBe('张三');
+  grant.mockImplementationOnce(() => { activities.A = []; return { ok: true }; });
+  await click('回答');
+  expect(grant).toHaveBeenLastCalledWith('/api/projects/A/desktop-mcp/answer', { taskId: 'one', questionId: 'second', answer: '张三' });
+  expect(workspace.projects.value.find(p => p.publicId === 'A').awaitingAnswer).toBe(false);
+  expect(document.querySelector('.mcp-task')).toBeNull();
 });
 
 it('refreshes a previously disabled cached tab and observes completion in the locked background project', async () => {

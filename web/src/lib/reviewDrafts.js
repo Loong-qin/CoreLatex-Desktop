@@ -18,7 +18,8 @@ export function saveReviewDrafts(projectId, drafts) {
 }
 
 export function matchesReviewDraft(draft, snapshot) {
-  return !!snapshot.reviewProof && draft.reviewProof === snapshot.reviewProof && draft.revision === snapshot.revision
+  return draft.proposalId === snapshot.proposalId && !!snapshot.reviewProof &&
+    draft.reviewProof === snapshot.reviewProof && draft.revision === snapshot.revision
     && Object.keys(draft.edits).every(i => snapshot.hunks[i]?.adds > 0);
 }
 
@@ -62,5 +63,6 @@ export function remainingReviewDraft(draft, before, index, action, after) {
       || updated.oldAll !== old.oldAll || updated.newLines.join('\n') !== old.newLines.join('\n')) return stale;
     next[j] = value;
   }
-  return { revision: after.revision, reviewProof: after.reviewProof, edits: next };
+  return { revision: after.revision, reviewProof: after.reviewProof, edits: next,
+    ...(draft.proposalId && { proposalId: draft.proposalId }) };
 }

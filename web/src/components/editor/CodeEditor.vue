@@ -451,9 +451,9 @@ function queueReviewRefresh(entry) {
 
 function canEditReview(entry) {
   const dr = store.diffReview;
-  return !!(dr?.filePath === entry.path && dr.applied && dr.reviewProof && entry.hasGreenLines
+  return !!(dr?.filePath === entry.path && (dr.applied || dr.proposalId != null) && dr.reviewProof && entry.hasGreenLines
     && !store.editingLocked && !store.reviewBusy && !dr.busy && !store.diffReviewSyncing
-    && !store.reviewDrafts.get(entry.path)?.stale && entry.session.text === dr.current
+    && !store.reviewDrafts.get(entry.path)?.stale && desktopFiles.matchesReview(entry.session, dr)
     && entry.reviewProof === dr.reviewProof && entry.reviewRevision === dr.revision);
 }
 
@@ -495,7 +495,7 @@ function drawReviewSnapshot(entry, dr) {
     } finally { entry.applyingReviewSnapshot = false; }
     text = entry.view.state.doc.toString();
   }
-  dr.waitingForRoom = text !== dr.current;
+  dr.waitingForRoom = DESKTOP ? !desktopFiles.matchesReview(entry.session, dr) : text !== dr.current;
   if (store.diffReviewSyncing) {
     if (DESKTOP) {
       syncReviewFocus(entry.view, -1);
@@ -610,6 +610,13 @@ watch(() => [store.searchMatches, store.activeFile], () => applySearchHl());
 // 退出审阅时先撤掉视图内的草稿，再恢复普通自动保存。
 function exitDiffReview(entry) {
   if (!entry.diffing) return;
+  if (DESKTOP && entry.session.missing) {
+    // A failed read after creation must not leave a blank editor. If the
+    // tab survived the decision, reopen it with the normal retry UI.
+    destroyEntry(entry);
+    if (store.activeFile === entry.path && store.openFiles.includes(entry.path)) showActive(entry.path);
+    return;
+  }
   entry.review = null;
   if (DESKTOP) {
     installReviewText(entry, entry.session.text, null);
@@ -675,6 +682,7 @@ async function enterReviewFor(dr) {
   // 审阅在代码编辑器中进行：Visual 下编辑器未挂载，先回代码视图
   if (store.viewMode !== 'code') store.viewMode = 'code';
   if (dr.filePath !== store.activeFile) store.openFile(dr.filePath);
+  else if (DESKTOP && dr.proposalId && (!isTextFile.value || loadState.value === 'error')) showActive(dr.filePath);
   const entry = await waitForEntry(dr);
   if (store.diffReview !== dr || !viewActive || !(projectContext?.active.value ?? true)) return;
   if (!entry) {
@@ -705,6 +713,10 @@ async function loadTextSnapshot(path, projectId = store.projectId, signal) {
   if (DESKTOP) {
     const existing = desktopFiles.get(projectId, path);
     if (existing?.dirty || existing?.saving) return { text: existing.text, revision: existing.revision };
+    const dr = store.diffReview;
+    if (dr?.filePath === path && dr.proposalId != null && dr.missing) {
+      return { text: '', revision: null, missing: true };
+    }
     return desktopFiles.read(projectId, path, signal);
   }
   const response = await api.raw(`/api/projects/${projectId}/file?path=${encodeURIComponent(path)}&text=1`, signal ? { signal } : undefined);
@@ -746,7 +758,7 @@ function createView(path, fallbackText) {
       EditorView.lineWrapping,
       darkTheme,
       syntaxHighlighting(latexHighlight),
-      readOnlyConf.of(readOnlyExtension(!DESKTOP || store.editingLocked)),
+      readOnlyConf.of(readOnlyExtension(!DESKTOP || store.editingLocked || session.missing)),
       collabConf.of([]),
       diffConf.of([]),
       diagnosticExtension,
@@ -1021,7 +1033,8 @@ async function showActive(path) {
   loadErrorStatus.value = 0;
   connectionError.value = '';
   recoveryDrafts.value = [];
-  if (!path || !isTextPath(path)) {
+  const proposal = DESKTOP && store.diffReview?.proposalId != null && store.diffReview.filePath === path;
+  if (!path || (!proposal && !isTextPath(path))) {
     isTextFile.value = false;
     loadState.value = path ? 'ready' : 'idle';
     editorRuntime.register(null);
@@ -1122,7 +1135,7 @@ watch(() => [...store.openFiles], (files) => {
 watch(() => store.editingLocked, (ro) => {
   for (const entry of views.values()) {
     if (DESKTOP && entry.diffing) { updateReviewLock(entry); continue; }
-    entry.view.dispatch({ effects: entry.readOnlyConf.reconfigure(readOnlyExtension(ro || entry.offline || entry.diffing)) });
+    entry.view.dispatch({ effects: entry.readOnlyConf.reconfigure(readOnlyExtension(ro || entry.offline || entry.diffing || entry.session.missing)) });
   }
 });
 
@@ -1158,6 +1171,7 @@ onBeforeUnmount(() => {
     store.pendingViewAnchor = v.state.doc.lines > 1 ? (line - 1) / (v.state.doc.lines - 1) : 0;
   }
   window.removeEventListener('resize', remeasureAll);
+  viewActive = false;
   activeLoad++;
   activeSnapshotController?.abort();
   activeSnapshotController = null;
