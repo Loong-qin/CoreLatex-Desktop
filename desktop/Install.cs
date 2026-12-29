@@ -5,8 +5,10 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -15,8 +17,11 @@ using System.Threading;
 // runtime/tex, runtime/python, runtime/poppler and the entire user profile.
 internal static class Install {
     static readonly string Work = AppDomain.CurrentDomain.BaseDirectory;
+    const string NodeDir = @"runtime\node";
+    const string NodeExe = NodeDir + @"\node.exe";
+    const string DatabaseModule = @"server\node_modules\better-sqlite3\build\Release\better_sqlite3.node";
     static readonly string[] Items = {
-        "server", "web", @"runtime\node", @"runtime\CoreLatex.Isolate.exe",
+        "server", "web", NodeDir, @"runtime\CoreLatex.Isolate.exe",
         "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll",
         "WebView2Loader.dll", "WebView2-LICENSE.txt", "ThirdPartyNotices.txt",
         "Windows-使用说明.txt", "CoreLatex.exe"
@@ -97,10 +102,10 @@ internal static class Install {
             }
         }
         foreach (var item in Items)
-            if (item != "server" && item != "web" && item != @"runtime\node") RequireFile(item);
-        foreach (var item in new[] { @"runtime\node\node.exe", @"server\src\desktop.mjs",
+            if (item != "server" && item != "web" && item != NodeDir) RequireFile(item);
+        foreach (var item in new[] { NodeExe, @"server\src\desktop.mjs",
             @"server\mcp\corelatex-mcp.mjs",
-            @"server\node_modules\better-sqlite3\build\Release\better_sqlite3.node", @"web\dist\index.html" })
+            DatabaseModule, @"web\dist\index.html" })
             RequireFile(item);
     }
 
@@ -109,8 +114,46 @@ internal static class Install {
         if (!file.Exists || file.Length == 0) throw new InvalidDataException("安装包缺少文件 " + item);
     }
 
-    static void WaitForExit() {
+    // The stdio MCP client can outlive the desktop. It may still be running
+    // this exact Node image. Reuse only an identical, flat runtime directory,
+    // including LICENSE. A new layout or unreadable file requires replacement.
+    static bool SameNodeRuntime() {
+        var live = new DirectoryInfo(Path.Combine(install, NodeDir));
+        var next = new DirectoryInfo(Staged(NodeDir, false));
+        if (!live.Exists) return false;
+        if ((live.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("不能使用重定向的 Node.js 目录 " + live.FullName);
+        try {
+            var files = next.GetFileSystemInfos();
+            var current = live.GetFileSystemInfos();
+            if (current.Length != files.Length) return false;
+            var byName = new Dictionary<string, FileInfo>(StringComparer.Ordinal);
+            foreach (var file in current) {
+                if (!(file is FileInfo) || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                byName.Add(file.Name, (FileInfo)file);
+            }
+            using (var hash = SHA256.Create()) {
+                foreach (var file in files) {
+                    FileInfo old;
+                    if (!(file is FileInfo) || !byName.TryGetValue(file.Name, out old) ||
+                        old.Length != ((FileInfo)file).Length) return false;
+                    using (var a = old.OpenRead())
+                    using (var b = ((FileInfo)file).OpenRead()) {
+                        if (!hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b))) return false;
+                    }
+                }
+            }
+            return true;
+        } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    static void WaitForExit(bool replaceNode) {
         var timer = Stopwatch.StartNew();
+        // The SQLite native module is held by the desktop backend, not by
+        // the standalone stdio bridge. Check it even when reusing Node.
+        var probes = new List<string> { "CoreLatex.exe", DatabaseModule };
+        if (replaceNode) probes.Add(NodeExe);
         while (true) {
             string busyFile = "";
             try {
@@ -120,15 +163,18 @@ internal static class Install {
                 } catch (WaitHandleCannotBeOpenedException) { }
                 // Older hosts close their mutex before the executable and
                 // the local service finish exiting. Probe these exact files.
-                foreach (var item in new[] { "CoreLatex.exe", @"runtime\node\node.exe" }) {
+                foreach (var item in probes) {
                     busyFile = Path.Combine(install, item);
                     if (File.Exists(busyFile))
                         using (File.Open(busyFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {}
                 }
                 return;
             } catch (IOException ex) {
-                if (timer.ElapsedMilliseconds >= 15000)
+                if (timer.ElapsedMilliseconds >= 15000) {
+                    if (busyFile == Path.Combine(install, NodeExe))
+                        throw new IOException("本次更新需要替换 Node.js，但文件仍被占用。请先保存任务，断开外部智能体的 CoreLatex MCP 连接，或退出对应客户端后重试。", ex);
                     throw new IOException("请保存项目并完全退出 CoreLatex 后重试。" + busyFile + " " + ex.Message, ex);
+                }
             }
             Thread.Sleep(200);
         }
@@ -250,7 +296,7 @@ internal static class Install {
         Log("CoreLatex " + Locations.ReleaseVersion + " " + (verify ? "verify " : "install ") + install);
         if (!verify) {
             Step(7, "等待 CoreLatex 退出");
-            WaitForExit();
+            WaitForExit(false);
         }
         Step(5, "准备安装目录");
         string marker = Path.Combine(install, ".corelatex-install");
@@ -267,9 +313,11 @@ internal static class Install {
             if (verify || Run(host, "--check-webview") != 0)
                 throw new IOException("请安装 Microsoft Edge WebView2 Evergreen x64 离线运行时后重试。");
         }
+        bool reuseNode = !verify && SameNodeRuntime();
+        if (reuseNode) Log("复用内容相同的 Node.js 运行时，无需关闭外部 MCP 客户端。");
         if (!verify) {
             Step(7, "等待 CoreLatex 退出");
-            WaitForExit();
+            WaitForExit(!reuseNode);
         }
         Step(2, "替换程序文件");
         var runtime = Path.Combine(install, "runtime");
@@ -277,7 +325,10 @@ internal static class Install {
             Directory.CreateDirectory(runtime);
             Undo.Push(() => Directory.Delete(runtime));
         }
-        foreach (var item in Items) Publish(item);
+        foreach (var item in Items) {
+            if (reuseNode && item == NodeDir) continue;
+            Publish(item);
+        }
         if (!verify) Publish("Uninstall.exe");
         Step(4, "准备 Windows 隔离运行环境");
         if (Run(Path.Combine(runtime, "CoreLatex.Isolate.exe"), "--prepare") != 0)
