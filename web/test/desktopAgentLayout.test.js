@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp, nextTick, ref } from 'vue';
+import { EditorState } from '@codemirror/state';
+import { createEditorRuntime } from '../src/lib/editorRuntime.js';
 import { createPinia, disposePinia } from 'pinia';
 import { routerKey } from 'vue-router';
 import ElementPlus from 'element-plus';
@@ -19,9 +21,8 @@ vi.mock('#editor-files', () => ({ pendingProjectEdits: vi.fn(), collaboration: n
 vi.mock('../src/api.js', async original => ({ ...await original(), ssePost: vi.fn() }));
 
 const projectId = 'alpha';
-const button = () => root.querySelector('.composer-actions .optimize-layout');
 const flush = async () => { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick(); };
-let app, pinia, root, editor, agent, active, composer;
+let app, pinia, root, editor, agent, composer;
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -30,7 +31,7 @@ beforeEach(async () => {
   editor = useEditorStore(pinia);
   editor.projectId = projectId;
   editor.project = { mainFile: 'paper.tex' };
-  editor.activeFile = 'fig/chart.pdf';
+  editor.activeFile = 'chapter.tex';
   editor.sidebar = 'agent';
   agent = useAgentStore(pinia);
   agent.setProject(projectId);
@@ -44,13 +45,15 @@ beforeEach(async () => {
   vi.spyOn(api, 'post').mockRejectedValue(new Error('Unexpected write'));
   ssePost.mockImplementation(async (_, __, dispatch) => dispatch({ type: 'done', state: 'completed' }));
   composer = composerDrafts.get(composerDraftScope(42, projectId));
-  active = ref(true);
+  const runtime = createEditorRuntime();
+  const state = EditorState.create({ doc: '标题\n段落', selection: { anchor: 3, head: 5 } });
+  runtime.register({ state }, { projectId, filePath: editor.activeFile });
   root = document.createElement('div');
   app = createApp(AgentPanel).use(pinia).use(ElementPlus).provide(routerKey, {})
-    .provide(PROJECT_CONTEXT, { projectId, editor, agent, active });
+    .provide(PROJECT_CONTEXT, { projectId, editor, agent, runtime, active: ref(true) });
   app.mount(root);
   await flush();
-  expect(button()?.disabled).toBe(false);
+  expect(root.querySelector('.composer-actions .send')).toBeTruthy();
 });
 
 afterEach(() => {
@@ -61,66 +64,34 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it('sends one layout request in the active chat after a preview and leaves the composer and selection untouched', async () => {
-  agent.messages = [{ id: 7, role: 'assistant', runState: 'completed', content: '已完成试编译。',
-    steps: [{ type: 'tool', name: 'compile_and_preview', status: 'end' }] }];
-  editor.selection = { file: 'paper.tex', text: '选区', startLine: 3, endLine: 4 };
-  composer.text = '尚未发送的下一条指令';
-  composer.attachments = [{ kind: 'file', name: 'notes.txt', base64: 'YWJj' }];
+it('keeps compile guidance in the editable composer and waits for an explicit send', async () => {
+  const starter = [...root.querySelectorAll('.starter-chip')].find(el => el.textContent === '编译并排错');
+  starter.click();
   await nextTick();
-  expect(button().textContent.trim()).toBe('优化排版');
-  expect(ssePost).not.toHaveBeenCalled();
-  button().click();
-  button().click();
-  await flush();
-  expect(ssePost).toHaveBeenCalledOnce();
-  const [path, body] = ssePost.mock.calls[0];
-  expect(path).toBe('/api/projects/alpha/agent/chat');
-  expect(body).toEqual({ requestId: expect.any(String), chatId: 2, modelId: 'selected',
-    currentFile: 'paper.tex', message: expect.any(String) });
-  for (const term of ['最新草稿', '图表独占整页', '没有正文', '留白', '分页', '模板', '局部', '原文和数据',
-    '清晰可读', '先征得我的同意', '试编译', '复核', '审查']) expect(body.message).toContain(term);
-  expect(body.message).not.toContain(composer.text);
-  expect(root.querySelector('textarea').value).toBe('尚未发送的下一条指令');
-  expect(root.querySelector('.attach-chip').textContent).toContain('notes.txt');
-  expect(root.querySelector('.sel-chip').getAttribute('aria-pressed')).toBe('true');
-  expect(api.post).not.toHaveBeenCalled();
-});
-
-it('cannot start a task from an inactive, busy or read-only panel', async () => {
-  for (const [owner, key, value] of [
-    [active, 'value', false], [agent, 'projectId', 'elsewhere'], [agent, 'activeChatId', null],
-    [editor, 'readOnly', true], [editor, 'myRole', 'viewer'], [editor, 'reviewMode', true],
-    [editor, 'reviewBusy', true], [editor.compile, 'status', 'running'], [agent, 'chatSwitching', true],
-    [agent, 'resetting', true], [agent, 'compacting', true], [agent, 'cancelling', true],
-    [agent, 'sendingInput', true], [agent, 'pendingQuestion', { question: '请选择' }], [agent, 'streaming', true],
-  ]) {
-    const previous = owner[key];
-    owner[key] = value;
-    await nextTick();
-    expect(button()?.disabled ?? true, key).toBe(true);
-    button()?.click();
-    owner[key] = previous;
-    await nextTick();
-  }
+  expect(root.querySelector('textarea').value).toContain('排版警告');
+  expect(root.querySelector('.composer-actions .send').disabled).toBe(false);
+  expect(root.querySelector('.optimize-layout')).toBeNull();
   expect(pendingProjectEdits).not.toHaveBeenCalled();
   expect(ssePost).not.toHaveBeenCalled();
 });
 
-it.each(['chat', 'project', 'permissions'])('abandons a request when %s changes during an outstanding save', async change => {
-  let saved;
-  pendingProjectEdits.mockReturnValueOnce(new Promise(resolve => { saved = resolve; }));
-  button().click();
+it('sends a typed layout request through ordinary chat with the current source and selection', async () => {
+  agent.messages = [{ id: 7, role: 'assistant', runState: 'completed', content: '已完成试编译。',
+    steps: [{ type: 'tool', name: 'compile_and_preview', status: 'end' }] }];
+  editor.selection = { file: editor.activeFile, text: '段落', startLine: 2, endLine: 2 };
+  composer.text = '请优化排版，处理图表分页。';
   await nextTick();
-  expect(button().disabled).toBe(true);
-  expect(pendingProjectEdits).toHaveBeenCalledWith(projectId);
-  if (change === 'chat') agent.activeChatId = 1;
-  if (change === 'project') active.value = false;
-  if (change === 'permissions') editor.readOnly = true;
-  saved();
-  await flush();
+  expect([...root.querySelectorAll('button')].map(el => el.textContent.trim())).not.toContain('优化排版');
+  expect(root.querySelector('.sel-chip').getAttribute('aria-pressed')).toBe('true');
   expect(ssePost).not.toHaveBeenCalled();
-  expect(agent.messages).toEqual([]);
-  expect(agent.streaming).toBe(false);
+  root.querySelector('.composer-actions .send').click();
+  await flush();
+  expect(pendingProjectEdits).toHaveBeenCalledWith(projectId);
+  expect(ssePost).toHaveBeenCalledOnce();
+  const [path, body] = ssePost.mock.calls[0];
+  expect(path).toBe('/api/projects/alpha/agent/chat');
+  expect(body).toMatchObject({ chatId: 2, modelId: 'selected', currentFile: 'chapter.tex',
+    message: '> **选中内容** · chapter.tex（第 2 行）\n\n请优化排版，处理图表分页。',
+    selection: { file: 'chapter.tex', text: '段落', startLine: 2, endLine: 2 } });
   expect(api.post).not.toHaveBeenCalled();
 });

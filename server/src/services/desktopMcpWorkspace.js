@@ -8,7 +8,7 @@ import { McpError } from './desktopMcpTasks.js';
 // Only the authenticated WebView can update this snapshot. It is intentionally
 // ephemeral. An editor restored in the background is not the active tab.
 export function desktopMcpWorkspace(db, user, now = Date.now) {
-  let latest = -1, updated = 0, active = null, open = new Set(), files = new Map();
+  let latest = -1, updated = 0, active = null, open = new Set(), files = new Map(), editor = null;
   const id = value => typeof value === 'string' && value.trim() && value.length <= 128;
   const relative = value => typeof value === 'string' && value.isWellFormed() && !/[\\:\x00-\x1f]/.test(value) &&
     value.split('/').every(part => part && part !== '.' && part !== '..');
@@ -28,6 +28,11 @@ export function desktopMcpWorkspace(db, user, now = Date.now) {
       for (const [projectId, file] of nextFiles) {
         if (!nextOpen.has(projectId) || !relative(file)) throw new HttpError(400, '无效的当前项目文件。');
       }
+      // Keep the same generation across heartbeats, but not across A → B → A.
+      const file = nextFiles.get(activeProjectId);
+      if (!file) editor = null;
+      else if (!fresh() || editor?.projectId !== activeProjectId || editor.activeFile !== file)
+        editor = { projectId: activeProjectId, activeFile: file };
       latest = sequence;
       active = activeProjectId;
       open = nextOpen;
@@ -36,6 +41,9 @@ export function desktopMcpWorkspace(db, user, now = Date.now) {
     },
     currentFile(publicId) {
       return fresh() ? files.get(publicId) ?? null : null;
+    },
+    activeEditor(publicId) {
+      return fresh() && editor?.projectId === publicId ? editor : null;
     },
     target(name) {
       // Keep-alive timers in background WebViews may be coalesced to 60 s.

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -235,5 +237,88 @@ test('desktop MCP follows the workspace only when starting a task', {
     assert.equal((await plugin('discard_task')).state, 'discarded');
     await plugin('connect_task', { ...read, projectName: b.name }, /PROJECT_NOT_OPEN/);
     assert.equal((await plugin('connect_task', read)).project.name, a.name);
+  });
+
+  await t.test('live desktop selection crosses authenticated SSE and stdio only for the active locked project', async t => {
+    const project = createProject('live', 'Editor');
+    const entry = '/api/desktop/mcp/editor/';
+    await api(entry + 'requests', 'GET', undefined, 403, 'invalid');
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const stream = await fetch('http://127.0.0.1:' + server.address().port + entry + 'requests', {
+      headers: { 'X-CoreLatex-Window': session.key }, signal: controller.signal,
+    });
+    assert.equal(stream.status, 200);
+    const events = createInterface({ input: Readable.fromWeb(stream.body) })[Symbol.asyncIterator]();
+    async function request() {
+      for (;;) {
+        const { value, done } = await events.next();
+        assert.ok(!done);
+        if (value.startsWith('data: ')) return JSON.parse(value.slice(6));
+      }
+    }
+    const activate = (sequence, activeProjectId) => api(workspace, 'POST', {
+      sequence, activeProjectId, openProjectIds: ['alpha', 'live'], activeFiles: { alpha: main.path, live: main.path },
+    });
+    await activate(20, 'live');
+    const config = (await api(follow, 'POST', { mode: 'repair', extended: true })).config.mcpServers.corelatex;
+    const plugin = await client(t, config);
+    const task = await plugin('connect_task', repair);
+    assert.equal(task.currentFile, main.path);
+    assert.equal(task.selection, undefined);
+    const from = project.source.indexOf('Paper live');
+    const start = { line: 3, column: 1 }, end = { line: 3, column: 11 };
+    const raw = { activeFile: main.path, cursor: end, unsaved: false, documentLength: project.source.length,
+      documentHash: createHash('sha256').update(project.source).digest('hex'), selectionCount: 1,
+      selection: { start, end, from, to: from + 10, text: 'Paper live', truncated: false },
+      surrounding: { startLine: 2, endLine: 4, text: 'extra', truncated: false },
+      visibleRange: { startLine: 1, endLine: 4 }, pdfPage: 7, unrelated: 'private composer' };
+    const respond = (req, context = raw, projectId = req.projectId) =>
+      api(entry + 'response', 'POST', { projectId, requestId: req.requestId, context });
+    const hidden = plugin('get_editor_context', { includeSelection: false });
+    const req = await request();
+    assert.equal(req.projectId, 'live');
+    assert.equal(req.activeFile, main.path);
+    assert.equal(req.includeSelection, false);
+    assert.equal((await respond(req, raw, 'alpha')).ok, false);
+    assert.equal((await respond(req)).ok, true);
+    const result = await hidden;
+    assert.deepEqual(result.selection, { from, to: from + 10, start, end });
+    assert.equal(result.pdfPage, 7);
+    assert.equal(result.selectionId, undefined);
+    assert.equal(result.surrounding, undefined);
+    assert.equal(result.unrelated, undefined);
+    assert.equal((await respond(req)).ok, false);
+    const pending = plugin('get_editor_context', {}, /EDITOR_UNAVAILABLE/);
+    const previous = await request();
+    await activate(21, 'alpha');
+    await activate(22, 'live');
+    await respond(previous);
+    await pending;
+    const live = plugin('get_editor_context', { contextLines: 1 });
+    await respond(await request(), { ...raw, unsaved: true });
+    const unsaved = await live;
+    assert.ok(unsaved.unsaved);
+    assert.equal(unsaved.surrounding.text, 'extra');
+    assert.equal(unsaved.selectionId, undefined);
+    const read = plugin('get_editor_context');
+    await respond(await request());
+    const { selectionId, selection } = await read;
+    assert.equal(selection.text, 'Paper live');
+    assert.ok(selectionId);
+    const edit = plugin('edit_selection', { selectionId, replace: 'Paper revised' });
+    await respond(await request());
+    assert.equal((await edit).applied, false);
+    assert.equal((await plugin('inspect_file', main)).staged, true);
+    assert.match((await plugin('get_document_context')).content, /Paper revised/);
+    assert.equal((await plugin('list_files', { limit: 1 })).files[0].staged, true);
+    await activate(23, 'alpha');
+    await plugin('get_editor_context', {}, /EDITOR_UNAVAILABLE/);
+    assert.equal((await plugin('compile_and_preview')).status, 'succeeded');
+    const review = await plugin('finish_task', summary);
+    assert.equal(review.state, 'review_ready');
+    assert.equal(fs.readFileSync(project.file, 'utf8'), project.source);
+    assert.equal(fs.readFileSync(a.file, 'utf8'), a.source);
+    controller.abort();
   });
 });

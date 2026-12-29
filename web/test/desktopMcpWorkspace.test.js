@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp, h } from 'vue';
+import { EditorState } from '@codemirror/state';
 import { createPinia, disposePinia } from 'pinia';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import ElementPlus from 'element-plus';
 import App from '../src/App.vue';
 import DesktopMcp from '../src/components/editor/DesktopMcp.vue';
-import { api } from '../src/api.js';
+import { api, sseGet } from '../src/api.js';
 import { desktopFiles } from '../src/lib/desktopFiles.js';
 import { useProjectContext, useWorkspaceContext } from '../src/lib/projectContext.js';
 import { saveWorkspaceSession } from '../src/lib/workspaceSession.js';
@@ -15,8 +16,10 @@ import { useDesktopUpdatesStore } from '../src/stores/desktopUpdates.js';
 
 vi.mock('../src/lib/platform.js', () => ({ DESKTOP: true }));
 vi.mock('#editor-files', () => import('../src/lib/desktopFiles.js'));
+vi.mock('../src/api.js', async original => ({ ...await original(), sseGet: vi.fn() }));
 
 let pinia, app, root, router, workspace, editors, report, grant, follow, revision, get, activities;
+let contexts;
 const workspacePath = '/api/desktop/mcp/workspace';
 const projects = ['A', 'B'].map(publicId => ({ publicId, name: '论文 ' + publicId }));
 const disabled = { enabled: false, mode: null, active: false };
@@ -24,9 +27,12 @@ const tick = () => vi.advanceTimersByTimeAsync(0);
 const latest = () => report.mock.calls.at(-1)[0];
 const editorView = {
   setup() {
-    const { projectId, editor } = useProjectContext();
+    const context = useProjectContext();
+    const { projectId, editor } = context;
+    contexts[projectId] = context;
     workspace = useWorkspaceContext();
     editor.projectId = projectId;
+    editor.myRole = 'owner';
     editor.project = projects.find(project => project.publicId === projectId);
     editors[projectId] = editor;
     return () => h(DesktopMcp);
@@ -60,6 +66,8 @@ beforeEach(() => {
     { path: '/project/:id', name: 'editor', component: editorView },
   ] });
   editors = {};
+  contexts = {};
+  sseGet.mockReset().mockImplementation(() => new Promise(() => {}));
   activities = {};
   follow = { ...disabled, lockedProjects: [] };
   revision = { A: 0, B: 0 };
@@ -152,6 +160,69 @@ it('sends one active file path per open project, excluding selections and uncrea
   expect(latest().activeFiles).toEqual({ B: 'virtual.tex' });
 });
 
+it('answers only explicit requests for the authorized, routed editor and stops immediately on revocation', async () => {
+  const activeFile = 'main.tex';
+  const request = { requestId: 'one', projectId: 'A', activeFile };
+  const response = '/api/desktop/mcp/editor/response';
+  const reply = () => grant.mock.calls.at(-1);
+  const flush = vi.spyOn(desktopFiles, 'flush');
+  vi.spyOn(desktopFiles, 'get').mockReturnValue({ refs: 1, dirty: true });
+  grant.mockResolvedValue({ ok: true });
+  function show(id, doc) {
+    editors[id].openFile(activeFile);
+    const state = EditorState.create({ doc, selection: { anchor: 0, head: doc.length } });
+    contexts[id].runtime.register({ state }, { projectId: id, filePath: activeFile });
+  }
+  follow = { enabled: true, mode: 'read', active: true, lockedProjects: [] };
+  await mount('/project/A');
+  show('A', 'A 的未保存选区');
+  await tick();
+  expect(sseGet).not.toHaveBeenCalled();
+  follow.extended = true;
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(sseGet).toHaveBeenCalledOnce();
+  expect(sseGet.mock.calls[0][0]).toBe('/api/desktop/mcp/editor/requests');
+  expect(grant).not.toHaveBeenCalled();
+  expect(JSON.stringify(report.mock.calls)).not.toContain('未保存选区');
+  const [, readA] = sseGet.mock.calls[0];
+  await readA(request);
+  expect(reply()).toMatchObject([response, { requestId: 'one', projectId: 'A',
+    context: { activeFile, unsaved: true, selection: { text: 'A 的未保存选区' } } }]);
+  editors.A.openFile('other.tex');
+  await readA(request);
+  expect(reply()[1].context).toBeNull();
+  await visit('/project/B');
+  show('B', 'B 的未保存选区');
+  const [, readB, { signal }] = sseGet.mock.calls.at(-1);
+  await readB(request);
+  expect(reply()).toEqual([response, { requestId: 'one', projectId: 'A', context: null }]);
+  await readB({ ...request, projectId: 'B', requestId: 'two' });
+  expect(reply()[1].context.selection.text).toBe('B 的未保存选区');
+  expect(flush).not.toHaveBeenCalled();
+  expect(JSON.stringify([report.mock.calls, localStorage, sessionStorage])).not.toContain('未保存选区');
+  follow = { ...disabled, lockedProjects: [] };
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(signal.aborted).toBe(true);
+  grant.mockClear();
+  await readB({ ...request, projectId: 'B' });
+  expect(grant).not.toHaveBeenCalled();
+});
+
+it('reconnects a lost editor stream without replaying text and cancels retries outside the editor', async () => {
+  follow = { enabled: true, mode: 'repair', active: true, extended: true, lockedProjects: [] };
+  sseGet.mockRejectedValueOnce(new Error('stream disconnected')).mockResolvedValueOnce();
+  await mount('/project/A');
+  expect(sseGet).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sseGet).toHaveBeenCalledTimes(2);
+  const { signal } = sseGet.mock.calls[1][2];
+  await visit('/settings');
+  expect(signal.aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(sseGet).toHaveBeenCalledTimes(2);
+  expect(grant).not.toHaveBeenCalled();
+});
+
 it('requires separate opt-in for extended tools per scope and clears copies when permissions change', async () => {
   await mount('/project/A');
   await click('MCP 插件');
@@ -161,6 +232,7 @@ it('requires separate opt-in for extended tools per scope and clears copies when
   box().click();
   await tick();
   expect(document.querySelector('.tool-notice').textContent).toContain('消耗已配置模型的额度');
+  expect(document.querySelector('.tool-notice').textContent).toContain('按需读取当前源码选区和未保存的上下文');
   expect(document.querySelector('.tool-notice').textContent).not.toContain('安装依赖');
   grant.mockImplementationOnce(async () => {
     follow = { enabled: true, mode: 'read', active: false, extended: true, lockedProjects: [] };

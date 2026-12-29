@@ -993,7 +993,10 @@ const TOOL_IMPLS = {
     if (staged?.encoding === 'base64') return { error: rel + ' 是暂存二进制文件，无法作为文本读取' };
     if (!staged) {
       if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { error: `文件不存在：${rel}` };
-      if (!isTextFile(abs)) return { error: `${rel} 不是文本文件，无法读取` };
+      // Extended MCP retains basic read_file's UTF-8 support for custom TeX
+      // inputs (.tikz, .ltx, .dat, etc.), without decoding binary figure data.
+      if (!isTextFile(abs) && !(ctx.mcpAccess && state.projectText && (!isReviewAssetPath(rel) || /\.svg$/i.test(rel))))
+        return { error: `${rel} 不是文本文件，无法读取` };
       if (!state.projectText) return textEncodingError(rel);
     }
     const full = staged ? staged.after : state.project;

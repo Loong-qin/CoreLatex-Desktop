@@ -39,6 +39,13 @@ const canCopy = computed(() => issued.value && mode.value === selected.value?.mo
 const manualCopy = ref(false);
 const field = ref(null);
 const help = ref(null);
+watch(() => current() && !syncError.value && !['generate', 'revoke'].includes(busy.value) &&
+  !!(status.value?.project.extended || status.value?.follow?.extended), (allowed, _, onCleanup) => {
+  const readers = mcpWorkspace?.editorReaders;
+  if (!allowed || !readers) return;
+  readers.add(store);
+  onCleanup(() => readers.delete(store));
+}, { flush: 'sync' });
 function stateLabel(id) {
   if (!status.value) return syncError.value ? '状态未知' : '正在读取…';
   const grant = status.value[id];
@@ -336,6 +343,7 @@ async function copy(isConfig) {
       </fieldset>
       <p v-else>当前项目只读，无法生成新配置。</p>
       <p v-if="extended || selected?.extended" class="tool-notice">
+        完整工具可按需读取当前源码选区和未保存的上下文。
         <template v-if="(extended && mode === 'repair') || (selected?.extended && selected.mode === 'repair')">修复可直接修改工作区和记忆、安装依赖，脚本受系统设置限制。</template>内置协作会消耗已配置模型的额度。
       </p>
       <p v-if="mode === 'repair' || selected?.mode === 'repair'" class="review">

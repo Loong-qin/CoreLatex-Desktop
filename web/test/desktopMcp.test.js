@@ -1,19 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createApp, nextTick } from 'vue';
+import { createApp, h, nextTick, ref } from 'vue';
 import { createPinia, disposePinia } from 'pinia';
 import ElementPlus from 'element-plus';
 import { api } from '../src/api.js';
 import { desktopFiles } from '../src/lib/desktopFiles.js';
+import { PROJECT_CONTEXT } from '../src/lib/projectContext.js';
 import { useEditorStore } from '../src/stores/editor.js';
 import { useUiStore } from '../src/stores/ui.js';
 import DesktopMcp from '../src/components/editor/DesktopMcp.vue';
+import PdfPanel from '../src/components/editor/PdfPanel.vue';
 import ChangesetBar from '../src/components/editor/ChangesetBar.vue';
 
 vi.mock('../src/lib/platform.js', () => ({ DESKTOP: true }));
 vi.mock('#editor-files', () => import('../src/lib/desktopFiles.js'));
 vi.mock('../src/lib/pdfDocument.js', () => ({
-  loadPdf: async () => ({ numPages: 2, getPage: async () => ({ getViewport: () => ({ width: 640 }) }) }),
+  loadPdf: async () => ({ numPages: 2, getPage: async () => ({ getViewport: () => ({ width: 640, height: 900 }) }) }),
   renderPage: async () => ({ task: { promise: Promise.resolve() } }),
 }));
 
@@ -95,6 +97,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
+});
+
+it('exposes only the page of the visible current preview and drops the reader on unmount', async () => {
+  const context = { editor, projectId: 'abc', active: ref(true) };
+  const mounted = ref(true);
+  class Observer { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal('ResizeObserver', Observer);
+  vi.stubGlobal('IntersectionObserver', Observer);
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('PDF')).mockReturnValueOnce(new Promise(() => {})));
+  editor.compile.pdfUrl = base + '/compile/output.pdf';
+  app = createApp(() => mounted.value && h(PdfPanel)).use(pinia).provide(PROJECT_CONTEXT, context);
+  app.mount(root);
+  expect(context.getVisiblePdfPage()).toBeNull();
+  await wait();
+  expect(context.getVisiblePdfPage()).toBe(1);
+  root.querySelector('[aria-label="下一页"]').click();
+  expect(context.getVisiblePdfPage()).toBe(2);
+  editor.rightTab = 'info';
+  expect(context.getVisiblePdfPage()).toBeNull();
+  editor.rightTab = 'pdf';
+  await wait();
+  expect(context.getVisiblePdfPage()).toBe(2);
+  editor.pdfStamp++;
+  expect(context.getVisiblePdfPage()).toBeNull();
+  await wait();
+  expect(context.getVisiblePdfPage()).toBeNull();
+  mounted.value = false;
+  await nextTick();
+  expect(context.getVisiblePdfPage).toBeUndefined();
 });
 
 it('flushes the project before granting read access, copies only on request, rotates and revokes', async () => {

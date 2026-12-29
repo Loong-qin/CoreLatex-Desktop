@@ -12,6 +12,7 @@ import { assertWorkAdmission } from './services/maintenance.js';
 import { createMcpTaskSession, McpError, mcpPreview, pruneMcpPreviews } from './services/desktopMcpTasks.js';
 import { desktopMcpWorkspace, publishMcpProfile, clearMcpProfile } from './services/desktopMcpWorkspace.js';
 import { desktopMcpActivity } from './services/desktopMcpActivity.js';
+import { mountMcpEditor } from './services/desktopMcpEditor.js';
 
 const plugin = fileURLToPath(new URL('../mcp/corelatex-mcp.mjs', import.meta.url));
 const hex = () => randomBytes(32).toString('hex');
@@ -97,6 +98,7 @@ export function mountDesktopMcp(app, user) {
     }
   }
   const workspace = desktopMcpWorkspace(db, user);
+  const editor = mountMcpEditor(app, workspace, McpError);
   const activity = desktopMcpActivity();
   app.post('/api/desktop/mcp/workspace', express.json({ limit: '64kb' }), (req, res) => {
     workspace.update(req.body ?? {});
@@ -130,6 +132,9 @@ export function mountDesktopMcp(app, user) {
       clients: new Set(), locks: new Map(), online: 0,
       notify(target) { revisions.set(target.id, (revisions.get(target.id) ?? 0) + 1); },
       currentFile(target) { return workspace.currentFile(this.current(target).public_id); },
+      readEditor(target, options, signal) {
+        return editor.request(this.current(target), options, signal);
+      },
       select(name) {
         // The workspace is consulted exactly once, at task creation.
         const selected = project ?? { public_id: workspace.target(name) };
@@ -244,5 +249,5 @@ export function mountDesktopMcp(app, user) {
       res.set('Cache-Control', 'no-store').json({ ...status(project.id), config });
     } finally { updating.delete(id); }
   }));
-  return () => { closed = true; for (const id of grants.keys()) stop(id); };
+  return () => { closed = true; editor.close(); for (const id of grants.keys()) stop(id); };
 }

@@ -813,7 +813,14 @@ function pauseVisibleWork() {
   loading.value = false;
 }
 
+// The preview is canvas-only. Share just the visible page of the current
+// build, never a cached page from a hidden drawer or a previous PDF.
+function getVisiblePdfPage() {
+  return visible && panelActive.value && !disposed && !loading.value && !loadError.value &&
+    hasPdf.value && store.compile.pdfUrl && loadedPdfStamp.value === store.pdfStamp ? pageNum.value : null;
+}
 onMounted(() => {
+  if (DESKTOP && projectContext) projectContext.getVisiblePdfPage = getVisiblePdfPage;
   loadRuntimes();
   resizeObserver = new ResizeObserver(measure);
   io = new IntersectionObserver(onIntersect, {
@@ -847,6 +854,7 @@ watch(panelActive, active => { if (active) resumeVisibleWork(); else pauseVisibl
 onActivated(resumeVisibleWork);
 onDeactivated(pauseVisibleWork);
 onBeforeUnmount(() => {
+  if (projectContext?.getVisiblePdfPage === getVisiblePdfPage) delete projectContext.getVisiblePdfPage;
   pauseVisibleWork();
   disposed = true;
   pdfJumpRequest++;

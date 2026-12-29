@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { extname } from 'node:path';
+import { assetFormats, matchesAssetFormat } from '../../mcp/corelatex-mcp.mjs';
 import { MAX_DELETION_BYTES, projectAssetTarget, readDeletionTarget } from './agent/deletePolicy.js';
 import { manuscriptScopeError } from './agent/manuscriptScope.js';
 import { sourceTarget } from './externalFiles.js';
@@ -11,18 +13,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const only = (args, keys) => args && typeof args === 'object' && !Array.isArray(args) &&
   Object.keys(args).every(key => keys.includes(key));
 
-function matchesFormat(path, bytes) {
-  if (/\.pdf$/i.test(path)) {
-    return bytes.subarray(0, 5).toString('latin1') === '%PDF-' &&
-      /%%EOF[\x00\t\n\f\r ]*$/.test(bytes.subarray(-1024).toString('latin1'));
-  }
-  if (/\.png$/i.test(path)) {
-    return bytes.length >= 45 && bytes.subarray(0, 16).toString('hex') === '89504e470d0a1a0a0000000d49484452' &&
-      bytes.subarray(-12).toString('hex') === '0000000049454e44ae426082';
-  }
-  return bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff &&
-    bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9;
-}
+const assetType = path => extname(path).slice(1).toLowerCase();
 
 function snapshot(task, path) {
   const { stat } = sourceTarget(task.projectDir, path);
@@ -45,8 +36,8 @@ export function createAssetImporter(ErrorType) {
     if (!only(args, ['targetPath', 'sha256', 'overwrite']) || typeof args.sha256 !== 'string' ||
         !/^[0-9a-f]{64}$/.test(args.sha256) || (args.overwrite !== undefined && typeof args.overwrite !== 'boolean') ||
         typeof args.targetPath !== 'string' || !args.targetPath.isWellFormed() || args.targetPath.trim() !== args.targetPath ||
-        !/\.(pdf|png|jpe?g)$/i.test(args.targetPath))
-      throw new ErrorType('INVALID_ARGUMENTS', '请指定项目内 PDF、PNG 或 JPEG 的相对路径及文件 SHA-256。');
+        !assetFormats.includes(assetType(args.targetPath)))
+      throw new ErrorType('INVALID_ARGUMENTS', '请指定项目内 PDF、PNG、JPEG、GIF 或 WebP 的相对路径及文件 SHA-256。');
     const { targetPath: path, sha256 } = args;
     const outside = manuscriptScopeError('copy_to_project', { targetPath: path }, task);
     if (outside) throw new ErrorType(outside.code, outside.error);
@@ -95,7 +86,7 @@ export function createAssetImporter(ErrorType) {
     const content = Buffer.concat(upload.parts, total);
     if (digest(content) !== sha256)
       throw new ErrorType('HASH_MISMATCH', '附件校验失败，请核对源文件并重新导入。');
-    if (!matchesFormat(path, content))
+    if (!matchesAssetFormat(assetType(path), content))
       throw new ErrorType('ASSET_FORMAT', '附件格式与扩展名不符或文件不完整。');
     const original = snapshot(task, path);
     if (baseline !== (original && digest(original)))

@@ -18,6 +18,11 @@ await build({
   plugins: [{
     name: 'desktop-files',
     setup(builder) {
+      // Keep the stdio executable separate from the desktop entry. Its
+      // import.meta.main check must run in the plugin's own module.
+      builder.onResolve({ filter: /\/mcp\/corelatex-mcp\.mjs$/ }, () => ({
+        path: '../mcp/corelatex-mcp.mjs', external: true,
+      }));
       builder.onResolve({ filter: /^@mariozechner\/pi-coding-agent$/ }, () => ({ path: 'compaction', namespace: 'pi' }));
       builder.onLoad({ filter: /.*/, namespace: 'pi' }, () => ({
         resolveDir: sdk, contents: [

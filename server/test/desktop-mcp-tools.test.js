@@ -36,7 +36,7 @@ async function fixture(t, { extended = true, config = {}, intent = 'repair' } = 
   t.after(() => session.dispose());
   const call = async (name, args = {}) => (await session.call(name, args)).result;
   const info = await call('connect_task', { intent, goal: 'Verify the selected changes.' });
-  return { call, info, root, id, session };
+  return { call, info, root, id, session, grant };
 }
 
 test('each desktop tool has a matching schema and is reachable under matching permissions', async t => {
@@ -47,7 +47,9 @@ test('each desktop tool has a matching schema and is reachable under matching pe
     for (const key of Object.keys(fn.parameters.properties)) assert.ok(plugin.inputSchema.properties[key], fn.name + '.' + key);
   }
   assert.deepEqual(new Set(info.permissions.tools), new Set(tools.map(tool => tool.name)));
-  assert.equal(info.permissions.tools.length, 34);
+  assert.equal(info.permissions.tools.length, 37);
+  assert.ok(info.permissions.filePaging);
+  assert.deepEqual(info.permissions.assetFormats, ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp']);
   assert.equal(info.permissions.tools.includes('install_font'), false);
   assert.ok(info.rules.some(line => line.includes('pages=all')));
   assert.match(info.rules.join('\n'), /省略 pages 只编译/);
@@ -57,6 +59,9 @@ test('each desktop tool has a matching schema and is reachable under matching pe
 
 test('the pipe respects older grants, intent and live script/network settings', async t => {
   const basic = await fixture(t, { extended: false });
+  for (const name of ['get_editor_context', 'inspect_file', 'edit_selection'])
+    await assert.rejects(basic.call(name), { code: 'EXTENDED_REQUIRED' });
+  await assert.rejects(basic.call('list_files', { limit: 1 }), { code: 'EXTENDED_REQUIRED' });
   await assert.rejects(basic.call('read_workspace'), { code: 'EXTENDED_REQUIRED' });
   await assert.rejects(basic.call('read_file', { path: file, view: 'project' }), { code: 'EXTENDED_REQUIRED' });
   const { call } = await fixture(t, { config: { allowWebAccess: false, confirmBeforeApply: true, allowRunScripts: true } });
@@ -65,8 +70,77 @@ test('the pipe respects older grants, intent and live script/network settings', 
   await assert.rejects(call('approve'), { code: 'UNKNOWN_TOOL' });
   await assert.rejects(call('write_file', { path: file, content: 'abc', apply: true }), { code: 'INVALID_ARGUMENTS' });
   const read = await fixture(t, { intent: 'read' });
-  for (const name of ['write_file', 'save_project_memory', 'install_tex_runtime', 'install_python_packages', 'delete_file', 'copy_to_project'])
+  for (const name of ['write_file', 'save_project_memory', 'install_tex_runtime', 'install_python_packages', 'delete_file', 'copy_to_project', 'edit_selection'])
     await assert.rejects(read.call(name), { code: 'READ_ONLY' });
+});
+
+test('only the precise saved selection is editable, including duplicate text and UTF-16 offsets', async t => {
+  const { root, call, grant } = await fixture(t);
+  const text = '原文🧪\r\n同一句话\r\n同一句话\r\n别处保留';
+  const from = text.lastIndexOf('同一句话'), to = from + 4;
+  fs.writeFileSync(path.join(root, file), text);
+  const snapshot = { activeFile: file, selection: { text: '同一句话', from, to, truncated: false }, selectionCount: 1,
+    documentLength: text.length, documentHash: sha(text), unsaved: false };
+  const editor = {};
+  grant.readEditor = async () => ({ context: snapshot, editor });
+  const get = () => call('get_editor_context');
+  const replace = selectionId => call('edit_selection', { selectionId, replace: '只改此处' });
+  const id = (await get()).selectionId;
+  assert.ok(id);
+  await assert.rejects(call('write_file', { path: file, content: 'overwrite' }), /读/);
+  snapshot.selection.from -= 6;
+  snapshot.selection.to -= 6;
+  await assert.rejects(replace(id), { code: 'SELECTION_STALE' });
+  snapshot.selection.from = from;
+  snapshot.selection.to = to;
+  await assert.rejects(replace(id), { code: 'SELECTION_STALE' });
+  for (const [field, value] of [['unsaved', true], ['selectionCount', 2], ['documentHash', sha('different')]]) {
+    const original = snapshot[field];
+    snapshot[field] = value;
+    assert.equal((await get()).selectionId, undefined);
+    snapshot[field] = original;
+  }
+  snapshot.selection.truncated = true;
+  assert.equal((await get()).selectionId, undefined);
+  snapshot.selection.truncated = false;
+  const stale = await get();
+  fs.writeFileSync(path.join(root, file), text.replace('保留', '更改'));
+  await assert.rejects(replace(stale.selectionId), { code: 'SELECTION_STALE' });
+  fs.writeFileSync(path.join(root, file), text);
+  const current = await get();
+  const result = await replace(current.selectionId);
+  assert.ok(result.staged && !result.applied);
+  assert.equal((await get()).selectionId, undefined);
+  assert.equal((await call('get_document_context')).content, text.slice(0, from) + '只改此处' + text.slice(to));
+  assert.equal((await call('read_file', { path: file, view: 'project' })).content, text);
+  assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), text);
+});
+
+test('a context change while asking the author preserves the answer on refresh', async t => {
+  const { call, grant } = await fixture(t);
+  grant.askUser = async () => {
+    db.prepare('UPDATE settings SET agent_config=? WHERE user_id=?').run(JSON.stringify({ allowWebAccess: false }), user.id);
+    return { answer: '第二幅' };
+  };
+  await assert.rejects(call('ask_user', { question: '修改哪幅图？' }), { code: 'CONTEXT_REQUIRED' });
+  assert.deepEqual((await call('get_task_context')).answers, [{ question: '修改哪幅图？', answer: '第二幅' }]);
+});
+
+test('file metadata and paging work for read tasks without silently granting edit coverage', async t => {
+  const { call, root, info } = await fixture(t, { intent: 'read' });
+  assert.ok(info.permissions.tools.includes('inspect_file'));
+  assert.ok(info.permissions.tools.includes('get_editor_context'));
+  assert.ok(!info.permissions.tools.includes('edit_selection'));
+  assert.equal(info.permissions.assetFormats, undefined);
+  fs.writeFileSync(path.join(root, 'data.dat'), 'α=β\n2');
+  assert.equal((await call('read_file', { path: 'data.dat' })).content, 'α=β\n2');
+  const { files, nextOffset } = await call('list_files', { directory: '', limit: 1 });
+  assert.equal(files.length, 1);
+  assert.equal(nextOffset, 1);
+  assert.equal((await call('inspect_file', { path: file })).sha256, sha(manuscript));
+  const repair = await fixture(t);
+  await repair.call('inspect_file', { path: file });
+  await assert.rejects(repair.call('edit_file', { path: file, search: 'Alpha', replace: 'Gamma' }), /读/);
 });
 
 test('MCP shares native range gates, project memory, staged project files and direct workspace edits', async t => {
@@ -125,6 +199,22 @@ const begin = (call, data = picture, extra = {}) =>
   call('import_asset', { targetPath: asset, sha256: sha(data), ...extra });
 const send = (call, { uploadId }, data = picture, extra = {}) => call('import_asset_chunk',
   { uploadId, offset: 0, total: data.length, dataBase64: data.toString('base64'), ...extra });
+
+test('GIF and WebP imports share the native image viewer and stay out of the original project', async t => {
+  const { call, root, session } = await fixture(t);
+  for (const [ext, encoded] of [['gif', 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='],
+    ['webp', 'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89']]) {
+    const targetPath = 'figures/icon.' + ext;
+    const bytes = Buffer.from(encoded, 'base64');
+    await assert.rejects(send(call, await begin(call, picture, { targetPath })), { code: 'ASSET_FORMAT' });
+    await send(call, await begin(call, bytes, { targetPath }), bytes);
+    const info = await call('inspect_file', { path: targetPath });
+    assert.ok(info.staged);
+    assert.equal(info.sha256, sha(bytes));
+    assert.equal((await session.call('view_image', { path: targetPath })).images[0].mediaType, 'image/' + ext);
+    assert(!fs.existsSync(path.join(root, targetPath)));
+  }
+});
 
 test('MCP asset protocol is private to a single extended repair task and accepts no local path', async t => {
   for (const [options, code] of [[{ extended: false }, 'EXTENDED_REQUIRED'], [{ intent: 'read' }, 'READ_ONLY']]) {

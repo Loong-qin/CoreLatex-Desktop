@@ -2,6 +2,7 @@
 // staged files and compile cache shared with CoreAgent's own implementations.
 import fs from 'node:fs';
 import path from 'node:path';
+import { assetFormats } from '../../mcp/corelatex-mcp.mjs';
 import { getDb } from '../db.js';
 import { SKILLS_DIR } from '../config.js';
 import { HttpError } from '../util.js';
@@ -19,11 +20,12 @@ const basic = new Set(['connect_task', 'get_task_context', 'list_files', 'read_f
   'compile_and_preview', 'inspect_runtime_resources', 'search_tex_packages', 'install_tex_packages',
   'finish_task', 'task_status', 'discard_task']);
 const extra = new Set(['read_workspace', 'view_image', 'get_document_context', 'read_skill', 'read_project_memory',
+  'get_editor_context', 'edit_selection', 'inspect_file',
   'web_search', 'web_fetch', 'write_file', 'edit_file', 'delete_file', 'copy_to_project', 'import_asset', 'save_project_memory',
   'install_python_packages', 'install_tex_runtime', 'run_in_workspace', 'run_skill_script',
   'plan_task_graph', 'run_agent_graph', 'report_progress', 'ask_user', 'run_parallel_edits']);
 const edits = new Set(['edit_file', 'write_file', 'delete_file', 'copy_to_project', 'run_parallel_edits']);
-const writes = new Set([...edits, 'edit_draft', 'import_asset', 'install_tex_packages', 'install_python_packages',
+const writes = new Set([...edits, 'edit_draft', 'edit_selection', 'import_asset', 'install_tex_packages', 'install_python_packages',
   'install_tex_runtime', 'run_in_workspace', 'run_skill_script', 'save_project_memory']);
 const scripts = new Set(['run_in_workspace', 'run_skill_script']);
 const web = new Set(['web_search', 'web_fetch']);
@@ -53,7 +55,8 @@ export function permissions(task, config) {
     (mode === 'repair' || !writes.has(name)) && (allowScripts || !scripts.has(name)) &&
     (allowWeb || !web.has(name)) && (policy.enabled || !graphs.has(name)) &&
     (policy.parallelEdits || name !== 'run_parallel_edits'));
-  return { mode, extended, scripts: allowScripts, web: allowWeb, collaboration: extended ? policy.tier : 'off', tools };
+  return { mode, extended, scripts: allowScripts, web: allowWeb, collaboration: extended ? policy.tier : 'off', tools,
+    ...(extended && { filePaging: true }), ...(tools.includes('import_asset') && { assetFormats }) };
 }
 
 export async function authorizeTool(task, name, args, ErrorType) {
@@ -178,10 +181,13 @@ export async function runDesktopTool(task, name, input, grant, ErrorType) {
   if (name === 'report_progress') return { result: grant.reportProgress(project, taskId, args.summary) };
   if (name === 'ask_user') {
     const reply = await grant.askUser(project, taskId, args, signal);
-    task.mcpAccess();
+    // A style or memory change while waiting must not consume the author's answer.
+    signal.throwIfAborted();
+    grant.current(project);
     task.answers.push({ question: args.question, answer: reply.answer });
     task.version++;
     task.graph = null;
+    task.mcpAccess();
     return { result: reply };
   }
   if (name === 'get_document_context' || name === 'read_file') {
