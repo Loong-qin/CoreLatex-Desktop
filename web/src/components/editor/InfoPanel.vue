@@ -24,6 +24,7 @@
 </template>
 
 <script setup>
+import { DataAnalysis, TrendCharts } from '@element-plus/icons-vue';
 import UiIcon from '../UiIcon.vue';
 import DesktopCompileMenu from './DesktopCompileMenu.vue';
 import { DESKTOP } from '../../lib/platform.js';

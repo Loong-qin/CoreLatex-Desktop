@@ -59,13 +59,90 @@ export function reviewRoundChanges({ changesetBuffer, reviewBase }) {
   return { added, revised, paths: [...added.map(file => file.path), ...revised.map(({ row }) => row.path)] };
 }
 
-export function checkReviewBase(db, project, base) {
-  if (!base) return;
+export function reviewIsCurrent(db, project, base) {
+  if (!base) return true;
+  if (base.projectId !== project.id) throw new HttpError(409, '待审稿不属于当前项目。');
   const rows = pendingRows(db, project.id, base.grantId);
-  if (project.id !== base.projectId || rows.length !== base.inherited.size || rows.some(row => {
+  return rows.length === base.inherited.size && rows.every(row => {
     const prior = base.inherited.get(row.path);
-    return prior?.id !== row.id || prior.revision !== row.revision;
-  })) throw new HttpError(409, '任务期间待审稿已更新，请重新读取最新稿件后继续。');
+    return prior?.id === row.id && prior.revision === row.revision;
+  });
+}
+
+// Commits must match the snapshot that was actually edited/compiled.
+// Only between operations can a live reader move to a newer revision.
+export function checkReviewBase(db, project, base) {
+  if (!reviewIsCurrent(db, project, base))
+    throw Object.assign(new HttpError(409, '任务期间待审稿已更新，请重新读取最新稿件后继续。'), { code: 'REVIEW_CHANGED' });
+}
+
+function sameReviewFile(a, b) {
+  return a?.id === b?.id && a?.before === b?.before && a?.after === b?.after && a?.encoding === b?.encoding;
+}
+
+// Plan before mutating either the private checkpoint or the tool context.
+// The three sides are the previous published draft, this run's edits, and
+// the new published draft (or the saved file if the author settled it).
+export function refreshReviewDraft(db, project, base, files, currentFile) {
+  if (reviewIsCurrent(db, project, base)) return null;
+  const { reviewBase } = loadReviewDraft(db, project, base.grantId);
+  const next = reviewBase.inherited;
+  const paths = new Set([...base.inherited.keys(), ...next.keys()]);
+  const working = new Map(files.map(file => [file.path, file]));
+  const changed = [], conflicts = [];
+  for (const path of paths) {
+    const old = base.inherited.get(path), incoming = next.get(path);
+    if (sameReviewFile(old, incoming)) continue;
+    changed.push(path);
+    const local = working.get(path);
+    if (incoming) working.set(path, { path, before: incoming.before, after: incoming.after, encoding: incoming.encoding });
+    else working.delete(path);
+    // A missing working entry for an inherited file means that the agent
+    // explicitly returned the draft to the saved version.
+    if ((!old && !local) || (old && local && local.after === old.after && local.before === old.before)) continue;
+    if ([old, incoming, local].some(file => file && fileReviewKind(file))) {
+      conflicts.push(path);
+      continue;
+    }
+    const original = old ? old.after : local.before;
+    const mine = local ? local.after : old.before;
+    const before = incoming ? incoming.before : readSource(projectDir(project.id), path);
+    const latest = incoming ? incoming.after : before;
+    if (mine === latest || mine === original) continue;
+    let after = mine;
+    if (latest !== original) {
+      const merged = [original, mine, latest].includes(null) ? null : mergeProposalText(original, mine, latest);
+      if (!merged || merged.overlap) {
+        conflicts.push(path);
+        continue;
+      }
+      after = merged.content;
+    }
+    if (before === after) working.delete(path);
+    else working.set(path, { path, before, after, encoding: 'utf8' });
+  }
+  if (conflicts.length) throw Object.assign(
+    new HttpError(409, '待审稿与本轮未提交的修改有重叠，无法自动合并。'),
+    { code: 'DRAFT_REVIEW_CONFLICT', paths: conflicts });
+  let currentContent;
+  if (changed.includes(currentFile)) {
+    const active = next.get(currentFile);
+    if ((active || base.inherited.get(currentFile)).encoding === 'base64') currentContent = '';
+    else currentContent = (active ? active.before : readSource(projectDir(project.id), currentFile)) ?? '';
+  }
+  return { reviewBase, files: [...working.values()], changed, currentContent };
+}
+
+export function installReviewRefresh(ctx, { files, changed, currentContent }) {
+  ctx.changesetBuffer.splice(0, ctx.changesetBuffer.length, ...files);
+  for (const path of changed) {
+    for (const evidence of [ctx.reads, ctx.fileObservations, ctx.readEvidence, ctx.shortenedReadPaths,
+      ctx.readShortenVersion, ctx.evidence?.readPaths]) evidence?.delete(path);
+    ctx.fileReads?.delete(`effective:${path}`);
+    ctx.fileReads?.delete(`project:${path}`);
+  }
+  if (currentContent !== undefined) ctx.currentContent = currentContent;
+  ctx.executionRecovery?.reset();
 }
 
 export function reviewFingerprint(base) {

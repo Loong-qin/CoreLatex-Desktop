@@ -6,7 +6,10 @@ import { safeJoin, HttpError, isUtf8Text } from '../../util.js';
 import { projectAssetTarget, readDeletionTarget } from './deletePolicy.js';
 import { fileReviewKind, rowReviewKind } from './fileReview.js';
 import { applyChangeset, createChangeset, filterMeaningfulChanges, pendingChangesetState, revisePendingChangeset } from './changesets.js';
-import { loadReviewDraft, prepareReviewFiles, publishReviewDraft, reviewFingerprint, checkReviewBase } from './reviewDraft.js';
+import {
+  loadReviewDraft, prepareReviewFiles, publishReviewDraft, reviewFingerprint, checkReviewBase,
+  refreshReviewDraft, installReviewRefresh,
+} from './reviewDraft.js';
 
 const clone = value => structuredClone(value);
 const RECOVERABLE = new Set(['DRAFT_DISK_CONFLICT', 'DRAFT_REVIEW_CONFLICT']);
@@ -37,9 +40,9 @@ export function openAgentDraft(ctx) {
   // Published drafts belong to the project. Only the current chat's
   // unpublished checkpoint can replace this snapshot during recovery.
   const shared = DESKTOP && access === 'owner' ? loadReviewDraft(db, project, null) : null;
-  const base = shared?.reviewBase;
-  const sharedKey = reviewFingerprint(base);
-  const hasPending = !!base?.inherited.size;
+  let base = shared?.reviewBase;
+  let sharedKey = reviewFingerprint(base);
+  let hasPending = !!base?.inherited.size;
   function resumeFiles() {
     const saved = row ? JSON.parse(row.files_json) : [];
     if (row?.shared_review) {
@@ -105,8 +108,8 @@ export function openAgentDraft(ctx) {
       }
     }
   }
-  function validateFiles(items, allowDiskChanges = []) {
-    const paths = new Set(), checked = [], changed = [];
+  function checkedPaths(items) {
+    const paths = new Set(), checked = [];
     // Validate every boundary before considering a recoverable baseline change.
     // A later unsafe path or I/O failure must not be hidden by an earlier conflict.
     for (const file of items) {
@@ -117,7 +120,11 @@ export function openAgentDraft(ctx) {
         : safeJoin(ctx.projectDir, file.path);
       paths.add(file.path); checked.push({ file, abs });
     }
-    for (const { file, abs } of checked) {
+    return checked;
+  }
+  function validateFiles(items, allowDiskChanges = []) {
+    const changed = [];
+    for (const { file, abs } of checkedPaths(items)) {
       let current;
       try {
         // Never follow a symlink substituted since the deletion was staged.
@@ -136,7 +143,7 @@ export function openAgentDraft(ctx) {
     }
     if (changed.length) throw conflict(`${changed.join('、')} 的磁盘版本在草稿生成后已改变`, 'DRAFT_DISK_CONFLICT', changed);
   }
-  function assertCheckpoint(allowDiskChanges = []) {
+  function assertOwnership() {
     // Final preservation is server bookkeeping for already-authorized bytes.
     // Deleted identities cannot recreate orphaned content. Account/member state
     // may have changed, but no model tool or new draft content is accepted here.
@@ -145,7 +152,8 @@ export function openAgentDraft(ctx) {
       .get(chatId, project.id, user.id, project.public_id);
     if (!identity) throw conflict('草稿所属用户、项目或会话已经删除');
     if (row) {
-      const current = db.prepare("SELECT * FROM agent_drafts WHERE id=? AND state='active'").get(row.id);
+      const current = db.prepare(`SELECT version,published_version,changeset_id,review_fingerprint,shared_review
+        FROM agent_drafts WHERE id=? AND state='active'`).get(row.id);
       if (!current || current.version !== row.version || current.published_version !== row.published_version ||
           current.changeset_id !== row.changeset_id || current.review_fingerprint !== row.review_fingerprint ||
           current.shared_review !== row.shared_review)
@@ -158,9 +166,15 @@ export function openAgentDraft(ctx) {
     }
     if (!row && db.prepare("SELECT id FROM agent_drafts WHERE project_id=? AND chat_id=? AND user_id=? AND state='active'")
       .get(project.id, chatId, user.id)) throw conflict('另一个执行已建立当前会话草稿');
-    checkReviewBase(db, project, base);
+  }
+  function checkFiles(snapshot, allowDiskChanges) {
     flushProjectRooms(project.id, { strict: true });
-    validateFiles(files, allowDiskChanges);
+    validateFiles(snapshot, allowDiskChanges);
+  }
+  function assertCheckpoint(allowDiskChanges = []) {
+    assertOwnership();
+    checkReviewBase(db, project, base);
+    checkFiles(files, allowDiskChanges);
   }
   function assertCurrent() { authorize(); assertCheckpoint(); }
   try {
@@ -188,8 +202,61 @@ export function openAgentDraft(ctx) {
   if (hasPending) ctx.agentConfig = { ...ctx.agentConfig, confirmBeforeApply: true };
   const active = base?.inherited.get(ctx.currentFile);
   if (active) ctx.currentContent = active.encoding === 'base64' ? '' : active.before ?? '';
+  // A tool checkpoint and a successful rebase advance the same snapshot.
+  // The bytes, approval mode and review identity are one atomic record.
+  function saveCheckpoint(json, fingerprint, requiresConfirmation) {
+    if (!row) {
+      return db.prepare(`INSERT INTO agent_drafts(project_id,chat_id,user_id,version,files_json,requires_confirmation,shared_review)
+        VALUES(?,?,?,1,?,?,?) RETURNING *`).get(project.id, chatId, user.id, json, requiresConfirmation, fingerprint);
+    }
+    const updated = db.prepare(`UPDATE agent_drafts SET files_json=?,requires_confirmation=?,shared_review=?,
+      version=version+1,updated_at=datetime('now') WHERE id=? AND version=? AND state='active' AND published_version=?`)
+      .run(json, requiresConfirmation, fingerprint, row.id, row.version, row.published_version);
+    if (updated.changes !== 1) throw conflict('草稿版本已变化');
+    return { ...row, files_json: json, requires_confirmation: requiresConfirmation,
+      shared_review: fingerprint, version: row.version + 1 };
+  }
+
+  let blocked;
+  function synchronize() {
+    if (blocked) throw blocked;
+    authorize();
+    assertOwnership();
+    if (!base) return null;
+    let update;
+    try {
+      update = refreshReviewDraft(db, project, base, files, ctx.currentFile);
+    } catch (error) {
+      if (error.code !== 'DRAFT_REVIEW_CONFLICT') throw error;
+      blocked = error;
+      ctx.onNoProgress?.({ failed: true, code: error.code, paths: error.paths,
+        reason: error.message + '本轮修改已保存在会话检查点，未覆盖待审稿或正文。' });
+      throw error;
+    }
+    if (!update) return null;
+    const fingerprint = reviewFingerprint(update.reviewBase);
+    const next = update.files;
+    checkFiles(next, true);
+    if (row) {
+      authorize(true);
+      row = saveCheckpoint(JSON.stringify(next), fingerprint, 1);
+    }
+    base = update.reviewBase;
+    sharedKey = fingerprint;
+    hasPending = !!base.inherited.size;
+    resumed = true;
+    ctx.agentConfig = { ...ctx.agentConfig, confirmBeforeApply: true };
+    files = clone(next);
+    installReviewRefresh(ctx, update);
+    ctx.compilationCache?.invalidate();
+    ctx.onReviewRefresh?.(update);
+    return update;
+  }
   const api = {
-    resumed, shared: hasPending, recoveries: clone(recoveries),
+    get resumed() { return resumed; },
+    get shared() { return hasPending; },
+    get blocked() { return blocked; },
+    recoveries: clone(recoveries),
     get id() { return row?.id ?? null; },
     get version() { return row?.version ?? 0; },
     assertCurrent,
@@ -209,19 +276,8 @@ export function openAgentDraft(ctx) {
           files.some(previous => JSON.stringify(previous) === JSON.stringify(file))).map(file => file.path) : [];
         validateFiles(next, unchanged);
         if (nextJson === JSON.stringify(files)) return;
-        // Save the effective review requirement with the bytes. A later default
-        // cannot release an earlier checkpoint or an edit to a resumed draft.
         const requiresConfirmation = Number(resumed || !!row?.requires_confirmation || ctx.agentConfig?.confirmBeforeApply === true);
-        if (!row) {
-          const result = db.prepare('INSERT INTO agent_drafts(project_id,chat_id,user_id,version,files_json,requires_confirmation,shared_review) VALUES(?,?,?,1,?,?,?)')
-            .run(project.id, chatId, user.id, nextJson, requiresConfirmation, sharedKey);
-          savedRow = db.prepare('SELECT * FROM agent_drafts WHERE id=?').get(Number(result.lastInsertRowid));
-        } else {
-          const updated = db.prepare("UPDATE agent_drafts SET files_json=?,requires_confirmation=?,shared_review=?,version=version+1,updated_at=datetime('now') WHERE id=? AND version=? AND state='active'")
-            .run(nextJson, requiresConfirmation, sharedKey, row.id, row.version);
-          if (updated.changes !== 1) throw conflict('草稿版本已变化');
-          savedRow = { ...row, files_json: nextJson, requires_confirmation: requiresConfirmation, shared_review: sharedKey, version: row.version + 1 };
-        }
+        savedRow = saveCheckpoint(nextJson, sharedKey, requiresConfirmation);
       })();
       row = savedRow;
       files = clone(next);
@@ -264,7 +320,14 @@ export function openAgentDraft(ctx) {
     return { ...result, changed: result.ids?.length !== 0, draftId: api.id, version: api.version };
   }
   ctx.assertDraftCurrent = assertCurrent;
-  ctx.assertDraftReadable = () => { authorize(); assertCheckpoint(true); };
+  if (base) ctx.refreshReviewDraft = synchronize;
+  ctx.assertDraftReadable = () => {
+    if (synchronize()) return;
+    // Inspection needs safe paths, not a byte comparison of every staged
+    // attachment. Reads obtain the requested file's live state themselves.
+    flushProjectRooms(project.id, { strict: true });
+    checkedPaths(files);
+  };
   ctx.assertDraftRebaseCurrent = () => { authorize(); assertCheckpoint(true); };
   ctx.checkpointDraft = options => api.checkpoint(options);
   return api;

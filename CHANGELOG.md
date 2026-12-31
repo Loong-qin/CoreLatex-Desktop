@@ -1,5 +1,23 @@
 # CoreLatex Desktop 版本更新说明
 
+## v1.8.1（2026-12-31）
+
+[下载 Windows x64 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.8.1/CoreLatex-Setup-x64.exe) · [SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/blob/v1.8.1/desktop/SHA256SUMS.txt)
+
+### 任务中途更新待审稿后可以继续改稿
+
+修复了待审稿变化后，内置 CoreAgent 反复读取正式文件和草稿失败的问题。现在，MCP 或 CoreAgent 提交新修改，或你在「合并更改」中保留、撤销部分内容后，正在运行的任务会在下次读取时接续最新稿件。
+
+- 同一文件中互不重叠的文字修改会自动合并。已保留的内容留在正文，已撤销的修改不会随旧稿恢复。
+- 两边改到同一处且无法自动合并时，CoreAgent 会说明冲突，把本轮修改保存在会话检查点。MCP 可在断开连接前用 `read_file` 取回本轮暂存内容。
+- 稿件变化后，旧编译结果不能再用于送审或下载预览 PDF。重新编译即可核对最新排版。
+
+### 减少重复加载
+
+读取正文时不再反复加载无关的待审附件。编辑器按需加载附件预览组件，各面板只引入用到的图标。
+
+升级前请先结束正在进行的任务，保留需要的 MCP 暂存内容。已有授权继续有效，使用 [CoreLatex MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0) 的客户端无需重装。详见 [Windows 使用指南](desktop/Windows.md#181-更新要点)。
+
 ## v1.8.0（2026-12-31）
 
 [下载 Windows x64 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.8.0/CoreLatex-Setup-x64.exe) · [发行说明与校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.8.0)

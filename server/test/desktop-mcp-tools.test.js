@@ -14,8 +14,9 @@ const { projectDir } = await import('../src/config.js');
 const { getDb, resetDb } = await import('../src/db.js');
 const { desktopSession } = await import('../src/desktop.js');
 const { createMcpTaskSession } = await import('../src/services/desktopMcpTasks.js');
+const { openAgentDraft } = await import('../src/services/agent/draftPersistence.js');
 const { getToolDefinitions } = await import('../src/services/agent/tools.js');
-const { getReviewSnapshot, resolveReviewHunk } = await import('../src/services/agent/changesets.js');
+const { getReviewSnapshot, resolveReviewHunk, getChangeset, revertChangeset } = await import('../src/services/agent/changesets.js');
 const { createProjectMemory, updateProjectMemory } = await import('../src/services/agent/projectMemory.js');
 const { createStylePreset, getActiveStylePresets, setActiveStylePreset } = await import('../src/services/stylePresets.js');
 const { createSkill, deleteSkill } = await import('../src/services/agent/skills.js');
@@ -41,6 +42,73 @@ async function fixture(t, { extended = true, manageProjects = false, config = {}
   const info = await call('connect_task', { intent, goal: 'Verify the selected changes.' });
   return { call, info, root, id, session, grant };
 }
+
+function submitCoreAgent({ grant, root }, after) {
+  const project = grant.current();
+  const { lastInsertRowid: chatId } = db.prepare('INSERT INTO chats(project_id,user_id) VALUES(?,?)').run(project.id, user.id);
+  const ctx = { db, user, project, projectDir: root, chatId, agentConfig: { confirmBeforeApply: true }, changesetBuffer: [] };
+  const draft = openAgentDraft(ctx);
+  ctx.changesetBuffer.push({ path: file, before: manuscript, after });
+  draft.checkpoint();
+  return draft.publish().id;
+}
+
+for (const extended of [false, true]) {
+  test(`an open MCP task follows CoreAgent changes and author decisions (extended=${extended})`, async t => {
+    const { grant, root, call } = await fixture(t, { extended });
+    const read = () => call('read_file', { path: file });
+    const edit = version => call('edit_draft', { path: file, version, search: 'Beta', replace: 'Local' });
+    const prior = await read();
+    const submitted = manuscript.replace('Alpha', 'Submitted');
+    const id = submitCoreAgent({ grant, root }, submitted);
+    await assert.rejects(edit(prior.version), { code: 'STALE_VERSION' });
+    const current = await read();
+    assert.equal(current.content, submitted);
+    if (extended) assert.equal((await call('read_file', { path: file, view: 'project' })).content, manuscript);
+    await edit(current.version);
+    revertChangeset(id, file, getChangeset(id).proposalRevision);
+    assert.equal((await read()).content, manuscript.replace('Beta', 'Local'));
+    assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), manuscript);
+    await assert.rejects(call('finish_task', { summary: '检查新稿' }), { code: 'COMPILE_REQUIRED' });
+  });
+
+  test(`a conflicting MCP draft stays readable and resumes after the competing change is withdrawn (extended=${extended})`, async t => {
+    const { grant, root, call } = await fixture(t, { extended });
+    const read = () => call('read_file', { path: file });
+    const { version } = await read();
+    await call('edit_draft', { path: file, version, search: 'Alpha', replace: 'Private' });
+    const submitted = manuscript.replace('Alpha', 'Submitted');
+    const id = submitCoreAgent({ grant, root }, submitted);
+    const draft = await read();
+    assert.equal(draft.content, manuscript.replace('Alpha', 'Private'));
+    assert.deepEqual(draft.reviewConflict.paths, [file]);
+    assert.equal((await call('get_task_context')).reviewConflict.code, 'DRAFT_REVIEW_CONFLICT');
+    await assert.rejects(call('finish_task', { summary: '检查冲突' }), { code: 'DRAFT_REVIEW_CONFLICT' });
+    assert.equal(getReviewSnapshot(grant.current().id, file, id).current, submitted);
+    revertChangeset(id, file, getChangeset(id).proposalRevision);
+    const resumed = await read();
+    assert.equal(resumed.content, draft.content);
+    assert.equal(resumed.reviewConflict, undefined);
+    assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), manuscript);
+  });
+}
+
+test('partial approval during a task preserves the accepted hunk and locally revised pending hunk', async t => {
+  const { grant, root, call } = await fixture(t);
+  const approved = manuscript.replace('Alpha', 'Accepted');
+  const submitted = approved.replace('Beta', 'Pending');
+  const id = submitCoreAgent({ grant, root }, submitted);
+  const read = () => call('read_file', { path: file });
+  const { version } = await read();
+  await call('edit_draft', { path: file, version, search: 'Pending', replace: 'Local' });
+  const project = grant.current();
+  resolveReviewHunk(project.id, file, { ...getReviewSnapshot(project.id, file, id),
+    action: 'accept', baseFrom: 3, baseTo: 3, docFrom: 3, docTo: 3 });
+  assert.equal((await read()).content, approved.replace('Beta', 'Local'));
+  assert.equal((await call('read_file', { path: file, view: 'project' })).content, approved);
+  assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), approved);
+  assert.equal(getReviewSnapshot(project.id, file, id).current, submitted);
+});
 
 test('each desktop tool has a matching schema and is reachable under matching permissions', async t => {
   const { info } = await fixture(t, { manageProjects: true, config: { collaborationTier: 'full', allowRunScripts: true } });

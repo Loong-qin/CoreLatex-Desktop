@@ -8,7 +8,9 @@ CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项�
 
 **Windows 10 / 11 x64**　[下载安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe)　·　[发行说明与 SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest)
 
-**[1.8.0 更新说明](./CHANGELOG.md)**　MCP 和内置 CoreAgent 可以接着同一份待审稿多轮修改。点「编译」预览最新内容，在「合并更改」中统一审阅。已安装 [MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0) 的客户端无需重装。[下载 1.8.0 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.8.0/CoreLatex-Setup-x64.exe)。
+**[1.8.1 更新说明](./CHANGELOG.md)**　修复待审稿更新后智能体反复读取文件失败的问题。CoreAgent 和 MCP 可以在任务中接续最新稿件，互不重叠的文字修改会自动合并。已安装 [MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0) 的客户端无需重装。[下载 1.8.1 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.8.1/CoreLatex-Setup-x64.exe)。
+
+**[1.8.0 更新说明](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.8.0)**　MCP 和内置 CoreAgent 可以接着同一份待审稿多轮修改。点「编译」预览最新内容，在「合并更改」中统一审阅。
 
 **[1.7.1 更新说明](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.7.1)**　MCP 授权窗口已精简。更改权限时用「更新授权」，只需更换连接凭据时用「重置配置」。
 
@@ -166,9 +168,11 @@ CoreAgent 默认先将修改写入项目，显示「已应用，待审阅」。�
 
 **继续改稿。** 送审后无需先批准。可以换到 CoreAgent 的新会话，或用同一 MCP 授权接着修改。即使 CoreAgent 默认自动应用，接手续改时也会保持待审。同一文件只显示一份累计差异。
 
+从桌面版 1.8.1 起，任务中途送审或处理部分修改后，CoreAgent 和 MCP 会在下一次读取时接续最新稿件。互不重叠的文字改动会自动合并。若同一处的改动发生冲突，CoreAgent 会保留会话检查点，MCP 可在断开前取回暂存内容。
+
 **预览待审稿。** 顶栏「编译」使用当前正文、待审修改和有效的手改草稿，包括新增文件、附件替换和待删除项。涉及尚未写入的内容时，桌面版会在副本中编译，右侧标注「待审稿」。预览不会批准修改，也不会覆盖正式 PDF 或创建版本。保留或撤销后，待审预览会随之更新。
 
-**完整工具可选开启。** 桌面版 1.8.0 搭配 CoreLatex MCP 0.7.0，可按需查看当前源码选区、光标、未保存的上下文和 PDF 当前页。「修复」模式还能[仅修改选中片段](https://github.com/Loong-qin/CoreLatex-MCP#让智能体操作选中的文字)，或让智能体[导入本机 PDF 或图片](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)、修改引用、试编译并一起送审。附件和正文可分别审核。已有授权保持原范围。扩展后可按设置使用工作区、项目记忆、技能、联网查询和协作。工作区、记忆和依赖操作立即生效。脚本沿用桌面端隔离与执行设置。使用内置多智能体协作会消耗已配置模型的额度。详见 [Windows 使用说明](desktop/Windows.md)。
+**完整工具可选开启。** 桌面版 1.8.1 搭配 CoreLatex MCP 0.7.0，可按需查看当前源码选区、光标、未保存的上下文和 PDF 当前页。「修复」模式还能[仅修改选中片段](https://github.com/Loong-qin/CoreLatex-MCP#让智能体操作选中的文字)，或让智能体[导入本机 PDF 或图片](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)、修改引用、试编译并一起送审。附件和正文可分别审核。已有授权保持原范围。扩展后可按设置使用工作区、项目记忆、技能、联网查询和协作。工作区、记忆和依赖操作立即生效。脚本沿用桌面端隔离与执行设置。使用内置多智能体协作会消耗已配置模型的额度。详见 [Windows 使用说明](desktop/Windows.md)。
 
 **修改已有授权**　先结束进行中的任务。更改权限时使用「更新授权」，只需更换凭据时使用「重置配置」。更新、重置和撤销均需确认，会断开连接并使旧配置失效。手动接入的客户端需要替换配置。
 

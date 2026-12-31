@@ -105,6 +105,7 @@
 </template>
 
 <script setup>
+import { ChatDotSquare } from '@element-plus/icons-vue';
 import { useRetainedScroll } from '../../lib/retainedScroll.js';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { api, timeAgo } from '../../api.js';

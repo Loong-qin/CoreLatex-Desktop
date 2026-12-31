@@ -243,7 +243,36 @@ export function createRunState({
       state.orchestrator?.workflow.invalidateWorkspaceSourceEvidence(expireWorkspaceReads(ctx));
     },
 
+    adoptReview({ changed, reviewBase }) {
+      for (const path of changed) {
+        const current = reviewBase.inherited.get(path);
+        if (current) initialDraft.set(path, current);
+        else initialDraft.delete(path);
+        observedChanges.delete(path);
+      }
+      state.updateRunChanges();
+      state.invalidateFileEvidence(changed);
+      state.compileSucceeded = false;
+      state.observedRenderChangeAfterCompile = false;
+      state.orchestrator?.workflow.invalidateCompilation();
+      requestRuntime.clearCompileIssue();
+      state.activity('待审稿已更新，已接续最新版本并保留本轮修改。', 'verification');
+    },
+
+    invalidateFileEvidence(paths) {
+      state.discardFinalCandidate();
+      for (const path of paths) state.readPaths.delete(path);
+      state.orchestrator?.workflow.invalidateFileEvidence(paths);
+      state.collaborationRevision++;
+      state.collaboration?.invalidate({ includeAnalysis: true, reason: '用户或其他操作已改变读取依据，重新核对当前版本' });
+    },
+
     refreshFileEvidence() {
+      let review;
+      if (!state.handoff) {
+        try { review = ctx.refreshReviewDraft?.(); }
+        catch (error) { if (!state.handoff) throw error; }
+      }
       state.refreshWorkspaceEvidence();
       const changes = scanFileChanges(ctx);
       state.latestFileChanges = changes;
@@ -257,17 +286,14 @@ export function createRunState({
         if (!changes.some((change) => change.path === file)) observedChanges.delete(file);
       }
       if (fresh.length) {
-        state.discardFinalCandidate();
-        for (const change of fresh) state.readPaths.delete(change.path);
+        state.invalidateFileEvidence(fresh.map(c => c.path));
         if (state.compileSucceeded && renderAffectingPaths(fresh.filter((c) => !c.path.startsWith('_workspace/'))).length) {
           state.observedRenderChangeAfterCompile = true;
         }
-        state.orchestrator?.workflow.invalidateFileEvidence(fresh.map((c) => c.path));
-        state.collaborationRevision++;
-        state.collaboration?.invalidate({ includeAnalysis: true, reason: '用户或其他操作已改变读取依据，重新核对当前版本' });
         state.activity('已读文件发生变化，正在更新依据并保留用户修改。', 'verification');
       }
-      return { changes, fresh };
+      const refreshed = review?.changed.map(path => ({ path, reviewUpdated: true })) || [];
+      return { changes, fresh: [...fresh, ...refreshed], refreshed };
     },
 
     async invalidateChangedCompile() {

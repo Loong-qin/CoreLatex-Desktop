@@ -28,6 +28,7 @@
 </template>
 
 <script setup>
+import { Search } from '@element-plus/icons-vue';
 import UiIcon from '../UiIcon.vue';
 import { useRetainedScroll } from '../../lib/retainedScroll.js';
 import { computed, ref, watch, onBeforeUnmount } from 'vue';

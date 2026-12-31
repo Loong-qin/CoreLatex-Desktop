@@ -34,6 +34,7 @@
 </template>
 
 <script setup>
+import { Tickets, Document } from '@element-plus/icons-vue';
 import UiIcon from '../UiIcon.vue';
 import { useRetainedScroll } from '../../lib/retainedScroll.js';
 import { ref, computed, watch } from 'vue';

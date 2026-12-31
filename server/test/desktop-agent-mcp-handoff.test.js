@@ -291,6 +291,102 @@ const native = process.platform === 'win32' && ['CoreLatex.Isolate.exe', 'tex/bi
   'poppler/Library/bin/pdfinfo.exe', 'poppler/Library/bin/pdftoppm.exe']
   .every(name => fs.existsSync(path.join(process.env.CORELATEX_RUNTIME_DIR, name)));
 
+// Only the model is simulated. A callback can publish a real concurrent review
+// after the preceding tool result, before the next call reaches the tool gate.
+async function runScriptedChat(t, f, steps, answer = '请审阅新措辞。') {
+  const chat = f.newChat(), events = [], results = [];
+  const controller = new AbortController();
+  let turn = 0, initialContext, finalTools;
+  t.mock.method(getApiProvider('openai-completions'), 'streamSimple', (_model, context) => {
+    initialContext ??= JSON.stringify(context.messages);
+    const last = context.messages.findLast(m => m.role === 'toolResult');
+    if (last) results.push(last.content[0].text);
+    const action = steps[turn++];
+    // One request per step and exactly one final answer, even if the agent
+    // mistakenly asks the model to retry a stale read or run another check.
+    if (turn > steps.length + 1) controller.abort(new Error('Unexpected extra model request'));
+    const step = typeof action === 'function' ? action() : action;
+    if (!step) finalTools = context.tools?.length ?? 0;
+    const stopReason = step ? 'toolUse' : 'stop';
+    const content = step ? [{ type: 'toolCall', id: 'call-' + turn, name: step[0], arguments: step[1] }]
+      : [{ type: 'text', text: answer }];
+    const stream = new AssistantMessageEventStream();
+    stream.push({ type: 'done', reason: stopReason, message: { role: 'assistant', stopReason, content } });
+    return stream;
+  });
+  const result = await runAgent({ user: f.user, project: f.project, chat, currentFile: file, currentContent: original,
+    messages: [{ role: 'user', content: '请继续润色正文。' }], emit: e => events.push(e),
+    signal: AbortSignal.any([t.signal, controller.signal]),
+    modelConfig: { provider: 'openai', model: 'fixture', apiKey: 'fixture-key', vision: true, contextLength: 128000 } });
+  assert.equal(turn, steps.length + 1, JSON.stringify(events.slice(-5)).slice(-1800));
+  return { chat, result, events, results, initialContext, finalTools };
+}
+
+function submitText(f, taskId, after) {
+  const { reviewBase } = resumeMcpDraft(f.project, f.grantId);
+  return submitMcpProposal({ ...f, taskId, reviewBase, files: [{ path: file, before: original, after }] }).id;
+}
+
+test('a running CoreAgent chat rereads a new MCP review and its revision before editing and compiling',
+  { skip: !native, timeout: 180_000 }, async t => {
+    const f = fixture();
+    let id, revisedId;
+    const { result, results, events } = await runScriptedChat(t, f, [
+      ['read_file', { path: file }],
+      () => {
+        id = submitText(f, 'initial', external);
+        return ['read_file', { path: file }];
+      },
+      () => {
+        revisedId = submitText(f, 'revision', external.replace('MCP', 'MCP-latest'));
+        return ['read_file', { path: file, view: 'project' }];
+      },
+      ['read_file', { path: file }],
+      ['edit_file', { path: file, search: 'MCP-latest', replace: 'MCP-latest-CoreAgent' }],
+      ['compile_and_preview', {}],
+    ]);
+    assert.equal(revisedId, id);
+    assert.equal(results[0], original);
+    assert.equal(results[1], external);
+    assert.equal(JSON.parse(results[2]).text, original);
+    assert.equal(results[3], external.replace('MCP', 'MCP-latest'));
+    assert.equal(JSON.parse(results[4]).staged, true);
+    assert.equal(result.status, 'completed', JSON.stringify(events.slice(-5)).slice(-1800));
+    assert.equal(result.changeset.id, id);
+    assert.equal(result.changeset.applied, false);
+    assert.match(fs.readFileSync(path.join(f.dir, '.preview', '.build', 'main.log'), 'utf8'), /^CHECK-MCP-latest-CoreAgent$/m);
+    f.pending(id, external.replace('MCP', 'MCP-latest-CoreAgent'));
+  });
+
+test('an overlapping MCP submission stops repeated reads and preserves only the private chat checkpoint',
+  { timeout: 15_000 }, async t => {
+    const f = fixture();
+    const answer = '修改与新稿冲突，无法自动合并。本轮仅保留了会话检查点，请在本会话继续核对。';
+    let id;
+    const { chat, result, events, finalTools } = await runScriptedChat(t, f, [
+      ['read_file', { path: file }],
+      ['edit_file', { path: file, search: 'Original', replace: 'Private' }],
+      () => {
+        id = submitText(f, 'overlap', external);
+        return ['read_file', { path: file, view: 'project' }];
+      },
+    ], answer);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.changeset, null);
+    assert.equal(finalTools, 0, 'the model must receive a tool-free handoff after the first conflict');
+    assert.deepEqual(events.filter(e => e.type === 'tool' && e.status !== 'start').map(e => [e.name, e.status]),
+      [['read_file', 'end'], ['edit_file', 'end'], ['read_file', 'error']]);
+    assert.equal(events.filter(e => e.type === 'activity' && e.code === 'DRAFT_REVIEW_CONFLICT').length, 1);
+    assert.equal(events.some(e => e.type === 'changeset'), false);
+    const db = getDb();
+    const message = db.prepare('SELECT content FROM chat_messages WHERE id=?').get(result.messageId);
+    assert.equal(message.content, answer, 'finalization must not claim the private draft was applied or submitted for review');
+    const checkpoint = db.prepare('SELECT files_json,version,published_version FROM agent_drafts WHERE chat_id=?').get(chat.id);
+    assert.ok(checkpoint.version > checkpoint.published_version);
+    assert.equal(JSON.parse(checkpoint.files_json)[0].after, original.replace('Original', 'Private'));
+    f.pending(id, external);
+  });
+
 test('MCP → a fresh CoreAgent chat → MCP compiles one cumulative manuscript and only accepts its latest review',
   { skip: !native, timeout: 180_000 }, async t => {
     const f = fixture();
@@ -314,27 +410,9 @@ test('MCP → a fresh CoreAgent chat → MCP compiles one cumulative manuscript 
     const { id } = first.proposal;
     const initial = f.pending(id, external);
 
-    // Only the model is simulated. Tool calls, review publication and TeX run normally.
     const steps = [['read_file', { path: file }], ['read_file', { path: file, view: 'project' }],
       ['edit_file', refinement], ['compile_and_preview', {}]];
-    const results = [];
-    let turn = 0, initialContext;
-    t.mock.method(getApiProvider('openai-completions'), 'streamSimple', (_model, context) => {
-      initialContext ??= JSON.stringify(context.messages);
-      const last = context.messages.findLast(m => m.role === 'toolResult');
-      if (last) results.push(last.content[0].text);
-      const step = steps[turn++];
-      const stopReason = step ? 'toolUse' : 'stop';
-      const content = step ? [{ type: 'toolCall', id: 'call-' + turn, name: step[0], arguments: step[1] }]
-        : [{ type: 'text', text: '请审阅新措辞。' }];
-      const stream = new AssistantMessageEventStream();
-      stream.push({ type: 'done', reason: stopReason, message: { role: 'assistant', stopReason, content } });
-      return stream;
-    });
-    const events = [];
-    const result = await runAgent({ user, project, chat: f.newChat(), currentFile: file, currentContent: original,
-      messages: [{ role: 'user', content: '请继续润色正文。' }], emit: e => events.push(e),
-      modelConfig: { provider: 'openai', model: 'fixture', apiKey: 'fixture-key', vision: true, contextLength: 128000 } });
+    const { result, events, results, initialContext } = await runScriptedChat(t, f, steps);
     assert.match(initialContext, /reviewtext\{MCP\}/);
     assert.doesNotMatch(initialContext, /reviewtext\{Original\}/);
     assert.equal(results[0], external);

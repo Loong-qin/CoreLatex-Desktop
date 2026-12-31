@@ -362,6 +362,23 @@ test('desktop MCP follows the workspace only when starting a task', {
       assert.equal(pdf.source, 'preview');
       assert.equal(pdf.projectId, 'chapter');
       assert.equal(fs.readFileSync(pdf.path).subarray(0, 5).toString(), '%PDF-');
+      // A review-only change leaves all official files and timestamps intact.
+      // The old preview must still fail verification in the real MCP pipe.
+      const { openAgentDraft } = await import('../src/services/agent/draftPersistence.js');
+      const project = db.prepare('SELECT * FROM projects WHERE id=?').get(chapter.id);
+      const { lastInsertRowid: chatId } = db.prepare('INSERT INTO chats(project_id,user_id) VALUES(?,?)').run(project.id, session.user.id);
+      const ctx = { db, user: session.user, project, projectDir: projectDir(project.id), chatId,
+        agentConfig: { confirmBeforeApply: true }, changesetBuffer: [] };
+      const draft = openAgentDraft(ctx);
+      const after = chapter.source.replace('Paper chapter', 'Updated paper');
+      ctx.changesetBuffer.push({ path: main.path, before: chapter.source, after });
+      draft.checkpoint();
+      draft.publish();
+      const files = fs.readdirSync(path.dirname(pdf.path));
+      await plugin('download_pdf', { source: 'preview' }, /COMPILE_STALE/);
+      assert.deepEqual(fs.readdirSync(path.dirname(pdf.path)), files);
+      assert.equal((await plugin('read_file', main)).content, after);
+      assert.equal((await plugin('compile_and_preview')).status, 'succeeded');
       fs.appendFileSync(chapter.file, '\n% edit after compile');
       await plugin('download_pdf', { source: 'preview' }, /COMPILE_STALE/);
       await plugin('download_pdf', {}, /COMPILE_REQUIRED/);

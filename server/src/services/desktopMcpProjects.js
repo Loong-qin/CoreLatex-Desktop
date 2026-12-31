@@ -1,5 +1,6 @@
 import { projectTools } from '../../mcp/corelatex-mcp.mjs';
 import { checkCompilationFreshness } from './agent/tools.js';
+import { reviewIsCurrent } from './agent/reviewDraft.js';
 import { maintenanceStatus } from './maintenance.js';
 import { McpError } from './desktopMcpError.js';
 import { exportDesktopProject } from './desktopMcpExports.js';
@@ -190,7 +191,7 @@ export function desktopMcpProjects({ db, user, workspace, editor, activity }) {
       if (preview && !task?.compile?.ok)
         throw new McpError('COMPILE_REQUIRED', '请在目标任务中先成功调用 compile_and_preview，再下载预览 PDF。');
       const verify = async () => {
-        if (preview && await checkCompilationFreshness(task) !== 'current')
+        if (preview && (await checkCompilationFreshness(task) !== 'current' || !reviewIsCurrent(task.db, project, task.reviewBase)))
           throw new McpError('COMPILE_STALE', '草稿或编译输入已变化，请重新试编译后再下载。');
         signal.throwIfAborted();
         if (preview) task.mcpAccess();

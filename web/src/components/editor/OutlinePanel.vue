@@ -22,6 +22,7 @@
 </template>
 
 <script setup>
+import { Memo } from '@element-plus/icons-vue';
 import UiIcon from '../UiIcon.vue';
 import { useRetainedScroll } from '../../lib/retainedScroll.js';
 import { computed, nextTick, ref } from 'vue';

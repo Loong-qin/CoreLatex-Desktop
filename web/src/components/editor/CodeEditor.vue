@@ -80,7 +80,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
+import { computed, defineAsyncComponent, ref, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
 import { ElPopover } from 'element-plus';
 import CompileIssueDetails from './CompileIssueDetails.vue';
 import { useEditorDiagnostics } from '../../lib/useEditorDiagnostics.js';
@@ -97,7 +97,6 @@ import { DESKTOP } from '../../lib/platform.js';
 import { useEditorStore } from '../../stores/editor.js';
 import { useUiStore } from '../../stores/ui.js';
 import { api } from '../../api.js';
-import FilePreview from './FilePreview.vue';
 import { isTextFilePath } from '../../lib/fileKind.js';
 import { downloadProjectFile } from '../../lib/projectFileUrl.js';
 import { collaboration, commentTools, desktopFiles, pendingProjectEdits } from '#editor-files';
@@ -108,6 +107,7 @@ import { parseLatexOutline } from '../../lib/outline.js';
 import { clickedReviewHunk, getReviewDrafts, getReviewHunks, getReviewEditIndex, reviewEditing, reviewDraftText, setReviewSnapshot, syncReviewFocus } from '../../lib/editableReview.js';
 import { setDiffDeco, diffDecoField, reviewHunksFor, currentReviewRanges, searchHlField, setSearchHl, buildSearchHlDeco } from '../../lib/diffDecorations.js';
 
+const FilePreview = defineAsyncComponent(() => import('./FilePreview.vue'));
 const emit = defineEmits(['context-menu', 'save-compile', 'add-review']);
 const store = useEditorStore();
 const editorRuntime = useEditorRuntime();

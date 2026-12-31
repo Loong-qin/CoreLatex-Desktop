@@ -367,6 +367,14 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     return text ? '\n本轮用户请求摘录 ' + JSON.stringify(text) + '。以完整请求及用户后续更正为准。' : '';
   };
   ctx.onNoProgress = (gate) => state.requestHandoff(gate);
+  ctx.onReviewRefresh = update => {
+    state.adoptReview(update);
+    if (!confirmBeforeApply) {
+      confirmBeforeApply = true;
+      guidance = readGuidance();
+    }
+    refreshNote(authorGoal, state.reviewStatusOnly);
+  };
   ctx.manuscriptTask = () => !!reviewThread || state.reviewStatusOnly || isManuscriptTask(authorGoal);
 
   if (compressed.modelChanged && compressed.compressed) {
@@ -468,7 +476,9 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     for (const [file, hash] of state.workspaceCompiledPaths) {
       if (!workspaceSourceMatches(ctx.projectDir, file, hash)) state.workspaceCompiledPaths.delete(file);
     }
-    const { changes } = state.refreshFileEvidence();
+    const { changes, refreshed } = state.refreshFileEvidence();
+    if (state.handoff) return [];
+    if (refreshed.length) return [{ role: 'user', content: freshnessNote([...changes, ...refreshed]), timestamp: Date.now() }];
     const compileFreshness = !state.runFailed ? await state.invalidateChangedCompile() : null;
     if (compileFreshness === 'unverifiable') {
       state.requestHandoff({ code: 'COMPILE_INPUT_UNVERIFIABLE', reason: '编译后无法重新确认项目输入，不能将旧编译结果用于当前版本；请检查项目后继续。' });
@@ -503,10 +513,10 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
       assertModelAccess();
       // The SDK copies the initial system string. Rebind at actual dispatch
       // (including provider retries) after any memory edits or human input.
+      const { changes, refreshed } = state.refreshFileEvidence();
       context.systemPrompt = currentSystem();
       if (state.reviewStatusOnly) context.tools = context.tools?.filter(tool => canAnswerWith(tool.name));
-      const { changes } = state.refreshFileEvidence();
-      context.messages = withFreshnessNotice(context.messages, changes);
+      context.messages = withFreshnessNotice(context.messages, [...changes, ...refreshed]);
     },
     onRetry: ({ attempt, maxRetries, waitMs, error }) => {
       state.discardResponseBlocks();
@@ -657,7 +667,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     if (state.handoff && !state.handingOff && !signal?.aborted && !state.accessLost) {
       state.handingOff = true;
       state.ctxRetry = false;
-      const paths = state.reviewStatusOnly ? [] : filterMeaningfulChanges(ctx.changesetBuffer).map((file) => file.path);
+      const paths = state.reviewStatusOnly ? [] : state.changedPaths;
       workMessages.push({
         role: 'user',
         timestamp: Date.now(),
@@ -666,7 +676,8 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
           '【执行受阻交接】停止执行工具，用自然语言直接答复用户。结合用户目标与本轮真实工具结果解释：已经做了什么；卡在哪一层及原因；哪些结果未验证；如何恢复。' +
           '不要只输出系统警告，不得声称任务、编译或应用已经完成，不要重复尝试、绕过限制或把额度/服务问题当作正文错误。' +
           '当前受阻事实：' + JSON.stringify(state.handoff) +
-          '。正式文件净改动：' + JSON.stringify(paths) + (paths.length ? '；这些草稿将保留待审，未自动应用。' : '；没有待应用的正式文件草稿。') +
+          '。本轮改动：' + JSON.stringify(paths) + (draft.blocked ? '。冲突内容仅保存在会话检查点。'
+            : paths.length ? '；这些草稿将保留待审，未自动应用。' : '；没有待应用的正式文件草稿。') +
           (state.handoff.code === 'COMPILE_QUOTA_EXHAUSTED' ? '请说明管理员补充今日额度或次日额度恢复后可从现有草稿继续编译验证，无需重做。' : '请给出与实际原因相符的下一步。'),
       });
       continue;

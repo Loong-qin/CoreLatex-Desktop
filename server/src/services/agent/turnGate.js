@@ -224,6 +224,7 @@ export function createTurnHandlers({
       return { block: true, reason: '本次操作尚未执行。请先阅读本轮前置分析，核对范围后重新调用所需工具。' };
     }
     const { fresh } = state.refreshFileEvidence();
+    if (state.handoff) return { block: true, reason: state.handoff.reason };
     if (fresh.length && (COLLABORATION_WRITE_TOOLS.has(toolCall.name) || COMPILATION_TOOLS.has(toolCall.name))) {
       return { block: true, reason: freshnessNote(fresh) + '本次操作尚未执行，请核对后重新决定。' };
     }

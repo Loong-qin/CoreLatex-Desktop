@@ -146,7 +146,7 @@ export function buildResumeNote({ toolCalls, successfulEdits, lastNarration, pen
  * 删除及附件变更由用户逐项或批量审核确认。普通修改在开启「确认后应用」、权限失效或存在人工并发重叠冲突时保持未应用提案。
  */
 export function publishRunChangeset({ draft, reviewStatusOnly, confirmBeforeApply, aborted, runFailed, ensureWriteAccess }) {
-  const published = reviewStatusOnly ? null : draft.preserveCheckpoint();
+  const published = reviewStatusOnly || draft.blocked ? null : draft.preserveCheckpoint();
   let changeset = null;
   let updates;
   let publicationNote = '';
@@ -267,7 +267,7 @@ export async function finalizeRunDelivery({
     : redactError(abortMessage, redactor.keys);
   if (!signal?.aborted && !state.runFailed) ensureWriteAccess();
   const roundPaths = draft.shared ? new Set(state.evidence().changedPaths) : null;
-  const pendingChanges = state.reviewStatusOnly ? [] : filterMeaningfulChanges(ctx.changesetBuffer)
+  const pendingChanges = state.reviewStatusOnly || draft.blocked ? [] : filterMeaningfulChanges(ctx.changesetBuffer)
     .filter(file => !roundPaths || roundPaths.has(file.path));
 
   if (!signal?.aborted && !state.runFailed && (!state.deliveryApproved || !state.finalCandidate?.admitted || state.finalCandidate.revision !== state.collaborationRevision)) {
@@ -401,7 +401,7 @@ export async function finalizeRunDelivery({
 
   if (mayPublishFinal) {
     emit({ type: 'response_start' });
-    const work = state.workflowFollowUp ? state.runWork() : null;
+    const work = state.workflowFollowUp && !draft.blocked ? state.runWork() : null;
     let blocks = state.finalCandidate.blocks;
     if (work && (work.changedPaths.length || work.compiledEarlier)) {
       const count = work.changedPaths.length;

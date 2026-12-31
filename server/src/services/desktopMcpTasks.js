@@ -12,7 +12,7 @@ import { isReviewAssetPath } from './agent/fileReview.js';
 import { advanceRead, fileHash, readCovers, rememberRead } from './agent/fileState.js';
 import { replaceUniqueText } from './agent/editTools.js';
 import { createCompilationCache, checkCompilationFreshness, executeTool, matchDesktopCompileInput } from './agent/tools.js';
-import { reviewRoundChanges } from './agent/reviewDraft.js';
+import { reviewIsCurrent, refreshReviewDraft, installReviewRefresh, reviewRoundChanges } from './agent/reviewDraft.js';
 import { mcpProposalStatus, resumeMcpDraft, submitMcpProposal, verifyMcpFiles } from './desktopMcpProposals.js';
 import { createAssetImporter } from './desktopMcpAssets.js';
 import { inspectFile, listDirectory } from './desktopMcpFileInfo.js';
@@ -53,18 +53,18 @@ function visibleFiles(task) {
   for (const name of staged) files.push({ path: name, staged: true });
   return files;
 }
-function source(task, rel) {
+function source(task, rel, inspect = false) {
   validatePath(rel);
   const project = readSource(task.projectDir, rel);
   const draft = task.changesetBuffer.find(f => sameKey(f.path, rel));
   check(draft?.encoding !== 'base64', 'INVALID_FILE', '请使用附件工具查看二进制文件。');
-  check(!draft || (draft.path === rel && draft.before === project), 'BASE_CHANGED', '文件在暂存后发生变化。请重新连接并核对原稿。');
+  check(!draft || (draft.path === rel && (inspect || draft.before === project)), 'BASE_CHANGED', '文件在暂存后发生变化。请重新连接并核对原稿。');
   const effective = draft ? draft.after : project;
   return { rel, project, projectHash: fileHash(project), effective, draft };
 }
 function readFile(task, { path: rel, startLine = 1, endLine }) {
   flushProjectRooms(task.project.id, { strict: true });
-  const state = source(task, rel), content = state.effective;
+  const state = source(task, rel, true), content = state.effective;
   check(content !== null, 'NOT_FOUND', '项目文件不存在。');
   const lines = content.split(/\n|\r(?!\n)/);
   const last = endLine ?? lines.length;
@@ -76,7 +76,8 @@ function readFile(task, { path: rel, startLine = 1, endLine }) {
   // two adjacent pages can satisfy a replacement across their boundary.
   rememberRead(task, state, 'effective', from, Math.min(content.length, to + 1));
   return { path: rel, version: fileHash(content), content: content.slice(from, to), startLine,
-    endLine: Math.min(last, lines.length), totalLines: lines.length, staged: !!state.draft };
+    endLine: Math.min(last, lines.length), totalLines: lines.length, staged: !!state.draft,
+    ...(state.draft && state.draft.before !== state.project && { baseChanged: true }) };
 }
 function editFile(task, { path: rel, version, search, replace }, selectedOffset) {
   flushProjectRooms(task.project.id, { strict: true });
@@ -140,8 +141,12 @@ async function compile(task, { pages, dpi, pagesPerSheet, overviewFrom } = {}) {
   const presentation = {};
   const out = await executeTool('compile_and_preview', { pages, dpi, pagesPerSheet, overviewFrom }, { ...task, presentation });
   task.mcpAccess();
-  const meta = presentation.compile || {};
   const proof = presentation.compileEvidence || out.compileEvidence || {};
+  if (!reviewIsCurrent(task.db, task.project, task.reviewBase)) {
+    return { result: { status: 'stale', attempted: proof.attempted === true, pages: [],
+      message: '编译期间待审稿已更新，请核对最新稿件后重新编译。', nextAction: 'read_file' } };
+  }
+  const meta = presentation.compile || {};
   const errors = diagnostics(meta.errors);
   const missingFiles = missingTexFiles(errors);
   const ok = proof.status === 'succeeded' && proof.inputsCurrent === true && !!presentation.mcpPdfPath && fs.existsSync(presentation.mcpPdfPath);
@@ -297,6 +302,25 @@ export function createMcpTaskSession(grant, connectionSignal) {
     grant.locks.set(task.taskId, project.name);
     return next;
   };
+  function refreshManuscript(project, tool) {
+    let update;
+    try {
+      update = refreshReviewDraft(task.db, project, task.reviewBase, task.changesetBuffer);
+    } catch (error) {
+      if (error.code !== 'DRAFT_REVIEW_CONFLICT') throw error;
+      // Keep the in-memory branch inspectable until the caller explicitly
+      // discards it. It must never be submitted against the new review.
+      const message = error.message + '本任务草稿仍可用 read_file 读取。请先取回需要的内容，再决定是否用 discard_task 放弃暂存并重新连接。';
+      if (tool !== 'read_file' && tool !== 'get_task_context') throw new McpError(error.code, message);
+      return { code: error.code, paths: error.paths, message };
+    }
+    if (!update) return;
+    installReviewRefresh(task, update);
+    task.reviewBase = update.reviewBase;
+    task.graph = null;
+    selection = null;
+    invalidateDraft(task);
+  }
   const details = (project, cursor) => {
     // Reading an older page must never acknowledge a context change. Only
     // a fresh overview delivers the new rules and permissions to the caller.
@@ -432,12 +456,19 @@ export function createMcpTaskSession(grant, connectionSignal) {
       task.signal.throwIfAborted();
       if (tool === 'finish_task' && task.finished) return { result: status(grant.current(task.project), task.taskId) };
       check(!task.finished, 'TASK_ENDED', '此任务已结束，请新建任务。');
-      if (tool === 'get_task_context') return { result: details(grant.current(task.project), args.cursor) };
-      const project = authorizeTool(task, tool === 'import_asset_chunk' ? 'import_asset' : tool, args, McpError);
+      const project = tool === 'get_task_context' ? grant.current(task.project)
+        : authorizeTool(task, tool === 'import_asset_chunk' ? 'import_asset' : tool, args, McpError);
+      const reviewConflict = refreshManuscript(project, tool);
+      if (tool === 'get_task_context') {
+        const result = details(project, args.cursor);
+        if (reviewConflict) result.reviewConflict = reviewConflict;
+        return { result };
+      }
       task.activity?.tool(tool, 'running', task.changesetBuffer.length);
       try {
         const reply = await dispatch(tool, args, project);
         task.signal.throwIfAborted();
+        if (reviewConflict) reply.result.reviewConflict = reviewConflict;
         if (!task.finished) task.activity?.tool(tool, 'succeeded', task.changesetBuffer.length, reply.result);
         return reply;
       } catch (error) {
