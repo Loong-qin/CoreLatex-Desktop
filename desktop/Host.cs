@@ -144,6 +144,14 @@ internal sealed class Host : Form {
         env["CORELATEX_RUNTIME_DIR"] = runtime;
         env["CORELATEX_WINDOWS_CODEPAGE"] = Encoding.Default.CodePage.ToString();
         env["CORELATEX_DATA_DIR"] = Path.Combine(Profile, "data");
+        // Respect a redirected Windows Downloads folder without accepting a
+        // destination from the project, the client or the parent environment.
+        Guid downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+        IntPtr folder;
+        if (SHGetKnownFolderPath(ref downloads, 0, IntPtr.Zero, out folder) == 0) {
+            try { env["CORELATEX_DOWNLOADS_DIR"] = Marshal.PtrToStringUni(folder); }
+            finally { Marshal.FreeCoTaskMem(folder); }
+        }
         var tmp = Directory.CreateDirectory(Path.Combine(Profile, "temp"));
         env["TEMP"] = env["TMP"] = tmp.FullName;
         env["PORT"] = preferredPort.ToString();
@@ -379,6 +387,8 @@ internal sealed class Host : Form {
         if (handle != IntPtr.Zero) CloseHandle(handle);
         throw new IOException("无法初始化 Windows 作业对象。");
     }
+    [DllImport("shell32.dll", ExactSpelling=true)]
+    static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr attrs, string name);
     [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr job, int cls, byte[] data, uint length);
     [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);

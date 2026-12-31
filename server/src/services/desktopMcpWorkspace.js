@@ -3,17 +3,16 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../util.js';
 import { checkedDirectory } from './desktopTexCatalog.js';
-import { McpError } from './desktopMcpTasks.js';
 
 // Only the authenticated WebView can update this snapshot. It is intentionally
 // ephemeral. An editor restored in the background is not the active tab.
-export function desktopMcpWorkspace(db, user, now = Date.now) {
+export function desktopMcpWorkspace(now = Date.now) {
   let latest = -1, updated = 0, active = null, open = new Set(), files = new Map(), editor = null;
   const id = value => typeof value === 'string' && value.trim() && value.length <= 128;
   const relative = value => typeof value === 'string' && value.isWellFormed() && !/[\\:\x00-\x1f]/.test(value) &&
     value.split('/').every(part => part && part !== '.' && part !== '..');
-  const fresh = () => now() - updated <= 90_000;
-  const byName = db.prepare('SELECT id,public_id FROM projects WHERE owner_id=? AND name=? AND deleted=0 AND archived=0');
+  // Keep-alive timers in background WebViews may be coalesced to 60 s.
+  const fresh = () => latest >= 0 && now() - updated <= 90_000;
   return {
     update({ activeProjectId, openProjectIds, activeFiles = {}, sequence } = {}) {
       if (!Number.isSafeInteger(sequence) || sequence < 0 || !Array.isArray(openProjectIds) ||
@@ -45,16 +44,9 @@ export function desktopMcpWorkspace(db, user, now = Date.now) {
     activeEditor(publicId) {
       return fresh() && editor?.projectId === publicId ? editor : null;
     },
-    target(name) {
-      // Keep-alive timers in background WebViews may be coalesced to 60 s.
-      if (!active || !fresh()) throw new McpError('NO_ACTIVE_PROJECT',
-        '请先在 CoreLatex 桌面版打开并选中一个项目，再开始任务。');
-      if (name === undefined) return active;
-      const matches = byName.all(user.id, name).filter(p => open.has(p.public_id));
-      if (!matches.length) throw new McpError('PROJECT_NOT_OPEN', '没有同名的已打开项目。请在桌面版打开目标项目。');
-      if (matches.length > 1) throw new McpError('AMBIGUOUS_PROJECT',
-        '有多个同名项目。请在桌面版选中目标项目，再省略 projectName 开始任务。');
-      return matches[0].public_id;
+    snapshot() {
+      // Replacing the Set on update keeps each snapshot stable across awaits.
+      return fresh() ? { ready: true, active, open } : { ready: false, active: null, open: new Set() };
     },
   };
 }

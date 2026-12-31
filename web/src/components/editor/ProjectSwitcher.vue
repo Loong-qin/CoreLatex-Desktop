@@ -1,14 +1,16 @@
 <script setup>
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ArrowDown, ArrowRight, FolderAdd, Refresh, Search } from '@element-plus/icons-vue';
 import { api } from '../../api.js';
 import { DESKTOP } from '../../lib/platform.js';
+import { useWorkspaceContext } from '../../lib/projectContext.js';
 import { projectPath, navigateProjectLink, navigateWorkspaceLink } from '../../lib/projectNavigation.js';
 import { projectNotificationLabel } from '../../lib/projectNotification.js';
 import ProjectNotificationBadge from './ProjectNotificationBadge.vue';
 
 const router = useRouter();
+const projectListRevision = useWorkspaceContext()?.mcp?.projectListRevision;
 const props = defineProps({
   project: { type: Object, default: null },
   workspaceProjects: { type: Array, default: () => [] },
@@ -50,6 +52,8 @@ function projectLinkLabel(project) {
 function accessLabel(project) { return project.archived ? '已归档 · 只读' : DESKTOP ? '本地项目' : project.role === 'viewer' ? '只读' : project.role === 'owner' ? '我的项目' : '共享编辑'; }
 async function loadProjects() {
   if (loading.value) return;
+  const revision = projectListRevision?.value;
+  const current = () => !disposed && revision === projectListRevision?.value;
   loading.value = true;
   error.value = '';
   try {
@@ -58,7 +62,7 @@ async function loadProjects() {
       api.get('/api/projects?view=all&summary=1'),
       api.get('/api/projects?view=archived&summary=1'),
     ]);
-    if (disposed) return;
+    if (!current()) return;
     const unique = new Map();
     for (const project of [...(active.projects || []), ...(archived.projects || [])]) {
       if (!project.deleted) unique.set(String(project.publicId || project.id), project);
@@ -66,9 +70,19 @@ async function loadProjects() {
     projects.value = [...unique.values()];
     loaded = true;
   } catch (e) {
-    if (!disposed) error.value = e.message || '加载项目失败';
-  } finally { if (!disposed) loading.value = false; }
+    if (current()) error.value = e.message || '加载项目失败';
+  } finally {
+    if (!disposed) {
+      loading.value = false;
+      if (!current() && active && panel.value?.open) void loadProjects();
+    }
+  }
 }
+if (projectListRevision) watch(projectListRevision, () => {
+  loaded = false;
+  projects.value = [];
+  if (active && panel.value?.open) void loadProjects();
+});
 function positionPicker() {
   if (!active || !panel.value?.open) return;
   const anchor = panel.value.querySelector('summary')?.getBoundingClientRect();

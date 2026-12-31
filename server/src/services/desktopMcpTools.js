@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { assetFormats, validateToolArguments, usesExtendedArguments } from '../../mcp/corelatex-mcp.mjs';
+import { allowedProjectTools } from './desktopMcpProjects.js';
 import { getDb } from '../db.js';
 import { SKILLS_DIR } from '../config.js';
 import { HttpError } from '../util.js';
@@ -53,7 +54,8 @@ export function permissions(task, config) {
   const tools = [...basic, ...(extended ? extra : [])].filter(name =>
     (mode === 'repair' || !writes.has(name)) && (policy.enabled || !graphs.has(name)) &&
     coordinatorToolAvailable(name, config, policy));
-  return { mode, extended, scripts: tools.includes('run_in_workspace'), web: tools.includes('web_search'),
+  tools.push(...allowedProjectTools(task));
+  return { mode, extended, manageProjects: !!task.manageProjects, scripts: tools.includes('run_in_workspace'), web: tools.includes('web_search'),
     collaboration: extended ? policy.tier : 'off', tools, ...(task.contextPaging && { contextPaging: true }),
     ...(extended && { filePaging: true }), ...(tools.includes('import_asset') && { assetFormats }) };
 }

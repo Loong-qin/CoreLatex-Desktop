@@ -64,38 +64,84 @@ export function readMcpEditor(session, {
   return result;
 }
 
-// Open one stream for the routed workspace, only while an extended grant
-// is confirmed. The service authenticates each request and binds its ID to
-// a project and file. No text is watched, cached, saved or replayed.
-export function useDesktopMcpEditor(activeSession) {
+// Project management keeps the same stream alive across tab switches and
+// on the home page. Only the routed, extended reader can return editor text.
+export function useDesktopMcpEditor(activeSession, { manageProjects, changeTab, projectsChanged } = {}) {
   const readers = shallowReactive(new Set());
+  const handled = new Map();
+  let changing = false;
   const current = () => {
     const session = activeSession.value;
     return session && readers.has(session.editor) ? session : null;
   };
-  watch(() => !!current(), (enabled, _, onCleanup) => {
+  watch(() => manageProjects?.value || !!current(), (enabled, _, onCleanup) => {
     if (!enabled) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let retry;
-    async function respond(request) {
-      if (signal.aborted || typeof request?.requestId !== 'string' || typeof request.projectId !== 'string') return;
-      const { requestId, projectId } = request;
-      let context = null;
-      try { context = readMcpEditor(current(), request); } catch { /* Editor detached during a switch. */ }
+    let retry, stream, stopped = false;
+    async function post(reply, signal) {
       try {
-        await api.post('/api/desktop/mcp/editor/response', { requestId, projectId, context }, {
+        await api.post('/api/desktop/mcp/editor/response', reply, {
           signal: AbortSignal.any?.([signal, AbortSignal.timeout(5000)]) ?? signal, cache: 'no-store',
         });
-      } catch { /* The request may already have expired. Never resend editor text. */ }
+      } catch { /* A request may already have expired. Never resend a reply. */ }
+    }
+    async function respond(request, streamSignal) {
+      if (streamSignal.aborted || typeof request?.projectId !== 'string' || !/^[\w-]{1,128}$/.test(request.projectId)) return;
+      const { requestId, projectId, action, expiresAt } = request;
+      if (action === 'projects_changed') {
+        if (manageProjects?.value && requestId === undefined && typeof request.name === 'string' && request.name.trim() &&
+            typeof request.archived === 'boolean' && typeof request.deleted === 'boolean') {
+          projectsChanged(projectId, request.name);
+        }
+        return;
+      }
+      if (typeof requestId !== 'string' || !requestId) return;
+      const reply = { requestId, projectId };
+      if (action === undefined) {
+        reply.context = null;
+        try { reply.context = readMcpEditor(current(), request); } catch { /* Editor detached during a switch. */ }
+        return post(reply, streamSignal);
+      }
+      const now = Date.now();
+      if (!manageProjects?.value || !changeTab || !['open', 'close'].includes(action) ||
+          !Number.isSafeInteger(expiresAt) || expiresAt <= now) return;
+      // Remember only unexpired action IDs, including across reconnects. Never
+      // enqueue another navigation behind a pending save or a route guard.
+      for (const [id, expiry] of handled) if (expiry <= now) handled.delete(id);
+      if (handled.has(requestId)) return;
+      handled.set(requestId, expiresAt);
+      const controller = new AbortController();
+      const { signal } = controller;
+      const abort = () => controller.abort();
+      const timeout = setTimeout(abort, Math.min(expiresAt - now, 0x7fffffff));
+      streamSignal.addEventListener('abort', abort, { once: true });
+      const valid = () => manageProjects.value && !signal.aborted && Date.now() < expiresAt;
+      try {
+        let code = 'PROJECT_BUSY';
+        if (!changing) {
+          changing = true;
+          try { code = await changeTab({ projectId, action, signal, valid }); }
+          catch { code = 'PROJECT_UNAVAILABLE'; }
+          finally { changing = false; }
+        }
+        if (!valid()) return;
+        reply.ok = !code;
+        if (code) reply.code = ['PROJECT_BUSY', 'WORKSPACE_CHANGED'].includes(code) ? code : 'PROJECT_UNAVAILABLE';
+        await post(reply, signal);
+      } finally {
+        clearTimeout(timeout);
+        streamSignal.removeEventListener('abort', abort);
+      }
     }
     async function connect() {
-      try { await sseGet('/api/desktop/mcp/editor/requests', respond, { signal }); }
+      stream = new AbortController();
+      const { signal } = stream;
+      try { await sseGet('/api/desktop/mcp/editor/requests', request => respond(request, signal), { signal }); }
       catch (error) { if ([401, 403, 404].includes(error.status)) return; }
-      if (!signal.aborted) retry = setTimeout(connect, 2000);
+      finally { stream.abort(); }
+      if (!stopped) retry = setTimeout(connect, 2000);
     }
-    onCleanup(() => { clearTimeout(retry); controller.abort(); });
+    onCleanup(() => { stopped = true; clearTimeout(retry); stream.abort(); });
     void connect();
-  });
+  }, { immediate: true });
   return readers;
 }

@@ -7,6 +7,8 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import ElementPlus from 'element-plus';
 import App from '../src/App.vue';
 import DesktopMcp from '../src/components/editor/DesktopMcp.vue';
+import ProjectSwitcher from '../src/components/editor/ProjectSwitcher.vue';
+import ProjectsView from '../src/views/ProjectsView.vue';
 import { api, sseGet } from '../src/api.js';
 import { desktopFiles } from '../src/lib/desktopFiles.js';
 import { notifyAgentCompletion, notifyAgentQuestion } from '../src/lib/agentCompletionSound.js';
@@ -14,6 +16,7 @@ import { useProjectContext, useWorkspaceContext } from '../src/lib/projectContex
 import { saveWorkspaceSession } from '../src/lib/workspaceSession.js';
 import { useAuthStore } from '../src/stores/auth.js';
 import { useDesktopUpdatesStore } from '../src/stores/desktopUpdates.js';
+import { useUiStore } from '../src/stores/ui.js';
 
 vi.mock('../src/lib/platform.js', () => ({ DESKTOP: true }));
 vi.mock('#editor-files', () => import('../src/lib/desktopFiles.js'));
@@ -25,6 +28,9 @@ vi.mock('../src/lib/agentCompletionSound.js', async original => ({
 let pinia, app, root, router, workspace, editors, report, grant, follow, revision, get, activities;
 let contexts, updates;
 const workspacePath = '/api/desktop/mcp/workspace';
+const responsePath = '/api/desktop/mcp/editor/response';
+const tabRequest = (requestId, action, projectId) => ({ requestId, projectId, action, expiresAt: Date.now() + 5000 });
+const management = { enabled: true, mode: 'read', active: true, manageProjects: true };
 const projects = ['A', 'B'].map(publicId => ({ publicId, name: '论文 ' + publicId }));
 const disabled = { enabled: false, mode: null, active: false };
 const tick = () => vi.advanceTimersByTimeAsync(0);
@@ -37,7 +43,7 @@ const editorView = {
     workspace = useWorkspaceContext();
     editor.projectId = projectId;
     editor.myRole = 'owner';
-    editor.project = projects.find(project => project.publicId === projectId);
+    editor.project = { ...projects.find(project => project.publicId === projectId) };
     editors[projectId] = editor;
     return () => h(DesktopMcp);
   },
@@ -64,6 +70,7 @@ beforeEach(() => {
   document.body.append(root);
   pinia = createPinia();
   vi.spyOn(useDesktopUpdatesStore(pinia), 'start').mockImplementation(() => {});
+  vi.spyOn(useUiStore(pinia), 'toast').mockImplementation(() => {});
   router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', name: 'projects', component: { render: () => null } },
     { path: '/settings', name: 'settings', component: { render: () => null } },
@@ -101,6 +108,348 @@ afterEach(() => {
   vi.useRealTimers();
   localStorage.clear();
   sessionStorage.clear();
+});
+
+it('opens, switches and closes real tabs from home on one stream, syncing the workspace before acknowledgments', async () => {
+  follow = { ...management, lockedProjects: [] };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  await mount('/');
+  expect(sseGet).toHaveBeenCalledOnce();
+  const [, request, { signal }] = sseGet.mock.calls[0];
+  const pending = Promise.withResolvers();
+  report.mockReturnValue(pending.promise);
+  const opening = request(tabRequest('first', 'open', 'A'));
+  await tick();
+  expect(latest()).toMatchObject({ activeProjectId: 'A', openProjectIds: ['A'] });
+  expect(grant).not.toHaveBeenCalled();
+  pending.resolve({ ok: true, manageProjects: true });
+  await opening;
+  expect(grant).toHaveBeenLastCalledWith(responsePath, { requestId: 'first', projectId: 'A', ok: true });
+  expect(useUiStore(pinia).toast).toHaveBeenCalledWith('MCP 已打开项目标签「论文 A」');
+  const first = editors.A;
+  await request(tabRequest('second', 'open', 'B'));
+  expect(latest()).toMatchObject({ activeProjectId: 'B', openProjectIds: ['A', 'B'] });
+  await request(tabRequest('again', 'open', 'A'));
+  expect(editors.A).toBe(first);
+  expect(router.currentRoute.value.path).toBe('/project/A');
+  expect(latest()).toMatchObject({ activeProjectId: 'A', openProjectIds: ['A', 'B'] });
+  await request(tabRequest('back', 'close', 'A'));
+  expect(latest()).toMatchObject({ activeProjectId: 'B', openProjectIds: ['B'] });
+  await request(tabRequest('last', 'close', 'B'));
+  expect(router.currentRoute.value.path).toBe('/');
+  expect(latest()).toMatchObject({ activeProjectId: null, openProjectIds: [] });
+  await request(tabRequest('reopen', 'open', 'B'));
+  expect(latest()).toMatchObject({ activeProjectId: 'B', openProjectIds: ['B'] });
+  expect(grant.mock.calls).toHaveLength(6);
+  expect(grant.mock.calls.every(([path, body]) => path === responsePath && body.ok)).toBe(true);
+  expect(signal.aborted).toBe(false);
+  expect(sseGet).toHaveBeenCalledOnce();
+});
+
+it('keeps management independent from extended text access and limits a fixed grant to its project', async () => {
+  updates.A = { ...management };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  await mount('/');
+  const [, request, { signal }] = sseGet.mock.calls[0];
+  await request(tabRequest('unrelated', 'open', 'B'));
+  expect(grant).toHaveBeenLastCalledWith(responsePath, {
+    requestId: 'unrelated', projectId: 'B', ok: false, code: 'PROJECT_UNAVAILABLE',
+  });
+  expect(router.currentRoute.value.path).toBe('/');
+  await request(tabRequest('fixed', 'open', 'A'));
+  expect(router.currentRoute.value.path).toBe('/project/A');
+  const activeFile = 'main.tex';
+  editors.A.openFile(activeFile);
+  const state = EditorState.create({ doc: '私密文字', selection: { anchor: 0, head: 4 } });
+  contexts.A.runtime.register({ state }, { projectId: 'A', filePath: activeFile });
+  vi.spyOn(desktopFiles, 'get').mockReturnValue({ refs: 1, dirty: true });
+  await request({ requestId: 'text', projectId: 'A', activeFile });
+  expect(grant).toHaveBeenLastCalledWith(responsePath, { requestId: 'text', projectId: 'A', context: null });
+  expect(JSON.stringify(grant.mock.calls)).not.toContain('私密文字');
+  await visit('/project/B');
+  await request(tabRequest('background', 'close', 'A'));
+  expect(latest()).toMatchObject({ activeProjectId: 'B', openProjectIds: ['B'] });
+  report.mockResolvedValue({ ok: true, manageProjects: false });
+  await workspace.mcp.sync();
+  await tick();
+  expect(signal.aborted).toBe(true);
+  grant.mockClear();
+  await request(tabRequest('late', 'open', 'A'));
+  expect(grant).not.toHaveBeenCalled();
+  expect(router.currentRoute.value.path).toBe('/project/B');
+});
+
+it('waits for delayed metadata and reports a failed final sync without leaking a service error', async () => {
+  follow = { ...management, lockedProjects: [] };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  router.addRoute({ path: '/project/:id', name: 'editor', component: {
+    setup() {
+      editors.A = useProjectContext().editor;
+      return () => null;
+    },
+  } });
+  await mount('/');
+  const [, request] = sseGet.mock.calls[0];
+  const opening = request(tabRequest('load', 'open', 'A'));
+  await tick();
+  expect(latest().activeProjectId).toBe('A');
+  expect(grant).not.toHaveBeenCalled();
+  editors.A.projectId = 'A';
+  editors.A.project = projects[0];
+  editors.A.myRole = 'owner';
+  editors.A.openFile('chapter.tex');
+  await opening;
+  expect(latest().activeFiles).toEqual({ A: 'chapter.tex' });
+  expect(grant).toHaveBeenLastCalledWith(responsePath, { requestId: 'load', projectId: 'A', ok: true });
+  report.mockRejectedValue(new Error('私密错误'));
+  await request(tabRequest('check', 'open', 'A'));
+  expect(grant).toHaveBeenLastCalledWith(responsePath, {
+    requestId: 'check', projectId: 'A', ok: false, code: 'WORKSPACE_CHANGED',
+  });
+});
+
+it('refreshes the current project list, usage and cached tab name from one-way change notifications', async () => {
+  follow = { ...management, mode: 'repair', lockedProjects: [] };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  router.addRoute({ path: '/', name: 'projects', component: ProjectsView });
+  localStorage.setItem('corelatex.projectViewMode', 'card');
+  const read = get.getMockImplementation();
+  let rows = [{ ...projects[0], id: 1, sizeBytes: 42 }];
+  get.mockImplementation(async path => {
+    if (path === '/api/projects?view=all&summary=1') return { projects: rows };
+    if (path === '/api/users/me/usage') return { projectCount: rows.length, storageUsed: rows.length * 42 };
+    return read(path);
+  });
+  await mount('/project/A');
+  await visit('/');
+  const [, request] = sseGet.mock.calls[0];
+  expect(root.querySelector('.proj-card-title').textContent).toBe('论文 A');
+  expect(useAuthStore(pinia).usage.projectCount).toBe(1);
+  const changed = { action: 'projects_changed', projectId: 'A', name: '论文改名', archived: false, deleted: false };
+  get.mockClear();
+  await request({ ...changed, deleted: 'invalid' });
+  expect(get).not.toHaveBeenCalled();
+  rows = [{ ...rows[0], name: changed.name }, { ...projects[1], id: 2, sizeBytes: 42 }];
+  await request(changed);
+  await tick();
+  expect(root.querySelector('.workspace-tab-name').textContent).toBe(changed.name);
+  expect(editors.A.project.name).toBe(changed.name);
+  expect(root.querySelector('.proj-card-title').textContent).toBe(changed.name);
+  expect(useAuthStore(pinia).usage).toMatchObject({ projectCount: 2, storageUsed: 84 });
+  rows = [rows[0]];
+  await request({ ...changed, projectId: 'B', name: '论文 B', archived: true });
+  await tick();
+  expect(root.querySelectorAll('.proj-card-title')).toHaveLength(1);
+  expect(useAuthStore(pinia).usage.projectCount).toBe(1);
+  expect(grant).not.toHaveBeenCalled();
+  expect(router.currentRoute.value.path).toBe('/');
+});
+
+it('invalidates a stale switcher read when the MCP catalogue changes and permits closing archived tabs', async () => {
+  follow = { ...management, mode: 'repair', lockedProjects: [] };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  router.addRoute({ path: '/project/:id', name: 'editor', component: {
+    setup() {
+      const { editor, projectId } = useProjectContext();
+      editor.projectId = projectId;
+      editor.myRole = 'owner';
+      editor.readOnly = true;
+      editor.project = { ...projects[0], archived: true };
+      return () => h(ProjectSwitcher, { project: editor.project });
+    },
+  } });
+  await mount('/project/A');
+  const [, request] = sseGet.mock.calls[0];
+  const oldList = Promise.withResolvers();
+  const read = get.getMockImplementation();
+  let first = true;
+  get.mockImplementation(async path => {
+    if (path !== '/api/projects?view=all&summary=1') return read(path);
+    if (first) { first = false; return oldList.promise; }
+    return { projects: [{ ...projects[1], name: '新项目名' }] };
+  });
+  const picker = root.querySelector('.project-switcher');
+  picker.open = true;
+  picker.dispatchEvent(new Event('toggle'));
+  await tick();
+  await request({ action: 'projects_changed', projectId: 'B', name: '新项目名', archived: false, deleted: false });
+  oldList.resolve({ projects: [projects[1]] });
+  await tick();
+  expect(picker.querySelector('.picker-list').textContent).toContain('新项目名');
+  expect(picker.querySelector('.picker-list').textContent).not.toContain('论文 B');
+  expect(grant).not.toHaveBeenCalled();
+  await request(tabRequest('archive', 'close', 'A'));
+  expect(grant).toHaveBeenLastCalledWith(responsePath, { requestId: 'archive', projectId: 'A', ok: true });
+  expect(latest()).toMatchObject({ activeProjectId: null, openProjectIds: [] });
+});
+
+it('rechecks tab ownership and new edits after flushing before a remote close', async () => {
+  follow = { ...management, lockedProjects: [] };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  await mount('/project/A');
+  const [, request] = sseGet.mock.calls[0];
+  const flush = vi.spyOn(desktopFiles, 'flush');
+  const gate = Promise.withResolvers();
+  flush.mockReturnValueOnce(gate.promise);
+  const closing = request(tabRequest('first', 'close', 'A'));
+  await tick();
+  expect(flush).toHaveBeenCalledWith('A');
+  editors.A.reviewBusy = true;
+  gate.resolve();
+  await closing;
+  expect(grant).toHaveBeenLastCalledWith(responsePath, { requestId: 'first', projectId: 'A', ok: false, code: 'PROJECT_BUSY' });
+  editors.A.reviewBusy = false;
+  const delayed = Promise.withResolvers();
+  flush.mockReturnValueOnce(delayed.promise);
+  const retry = request(tabRequest('second', 'close', 'A'));
+  await tick();
+  await visit('/project/B');
+  delayed.resolve();
+  await retry;
+  expect(grant).toHaveBeenLastCalledWith(responsePath, {
+    requestId: 'second', projectId: 'A', ok: false, code: 'WORKSPACE_CHANGED',
+  });
+  expect(latest()).toMatchObject({ activeProjectId: 'B', openProjectIds: ['A', 'B'] });
+});
+
+it('can close immediately after a finished task before the next background poll', async () => {
+  follow = { ...management, lockedProjects: [] };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  activities.A = [{ taskId: 'previous' }];
+  await mount('/project/A');
+  const [, request] = sseGet.mock.calls[0];
+  activities.A = [];
+  await request(tabRequest('finished', 'close', 'A'));
+  expect(latest()).toMatchObject({ activeProjectId: null, openProjectIds: [] });
+});
+
+it('refuses closing over unsaved edits, active jobs and dialogs, without confirming or dropping a tab', async () => {
+  follow = { ...management, lockedProjects: [] };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  await mount('/project/A');
+  const [, request] = sseGet.mock.calls[0];
+  const flush = vi.spyOn(desktopFiles, 'flush');
+  const confirm = vi.spyOn(useUiStore(pinia), 'confirm');
+  const refuse = async requestId => {
+    await request(tabRequest(requestId, 'close', 'A'));
+    expect(grant).toHaveBeenLastCalledWith(responsePath, { requestId, projectId: 'A', ok: false, code: 'PROJECT_BUSY' });
+    expect(latest()).toMatchObject({ activeProjectId: 'A', openProjectIds: ['A'] });
+  };
+  const file = desktopFiles.attach('A', 'private-name.tex', { text: '', revision: 'v' });
+  try {
+    file.dirty = true;
+    await refuse('typing');
+    file.dirty = false;
+    file.error = '私密错误';
+    await refuse('error');
+  } finally {
+    file.dirty = false;
+    desktopFiles.detach(file);
+  }
+  editors.A.compile.status = 'running';
+  await refuse('compile');
+  editors.A.compile.status = 'idle';
+  editors.A.reviewDraftStorageError = true;
+  await refuse('draft');
+  editors.A.reviewDraftStorageError = false;
+  contexts.A.agent.streaming = true;
+  await refuse('agent');
+  contexts.A.agent.streaming = false;
+  activities.A = [{ taskId: 'task' }];
+  await refuse('mcp');
+  activities.A = [];
+  await click('MCP 插件');
+  await refuse('dialog');
+  expect(document.querySelector('.mcp-dialog')).toBeTruthy();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(flush).not.toHaveBeenCalled();
+  expect(JSON.stringify(grant.mock.calls)).not.toContain('private-name');
+});
+
+it('drops expired, repeated or disconnected actions and cancels a slow navigation after its deadline', async () => {
+  follow = { ...management, lockedProjects: [] };
+  report.mockResolvedValue({ ok: true, manageProjects: true });
+  const stream = Promise.withResolvers();
+  sseGet.mockReturnValueOnce(stream.promise);
+  await mount('/');
+  const [, request] = sseGet.mock.calls[0];
+  await request({ ...tabRequest('expired', 'open', 'A'), expiresAt: Date.now() });
+  await request(tabRequest('invalid', 'delete', 'A'));
+  await request({ ...tabRequest('missing', 'close', 'A'), expiresAt: undefined });
+  expect(grant).not.toHaveBeenCalled();
+  const delayed = Promise.withResolvers();
+  const remove = router.beforeEach(() => delayed.promise);
+  const opening = request({ ...tabRequest('slow', 'open', 'A'), expiresAt: Date.now() + 50 });
+  await tick();
+  await request(tabRequest('concurrent', 'open', 'B'));
+  expect(grant).toHaveBeenLastCalledWith(responsePath, {
+    requestId: 'concurrent', projectId: 'B', ok: false, code: 'PROJECT_BUSY',
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  delayed.resolve(true);
+  await opening;
+  remove();
+  expect(router.currentRoute.value.path).toBe('/');
+  expect(grant).toHaveBeenCalledOnce();
+  const original = tabRequest('once', 'open', 'B');
+  await request(original);
+  expect(router.currentRoute.value.path).toBe('/project/B');
+  await visit('/');
+  stream.resolve();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sseGet).toHaveBeenCalledTimes(2);
+  await request(tabRequest('old-stream', 'open', 'B'));
+  await sseGet.mock.calls[1][1](original);
+  expect(grant).toHaveBeenCalledTimes(2);
+  expect(router.currentRoute.value.path).toBe('/');
+});
+
+it('enables and revokes project management independently per scope and refreshes the home-page listener', async () => {
+  report.mockImplementation(async () => ({ ok: true, manageProjects: !!updates.A.manageProjects }));
+  grant.mockImplementationOnce(async () => {
+    updates.A = { ...management };
+    return { ...updates.A, follow, revision: 0, config: { mcpServers: { corelatex: {} } } };
+  });
+  await mount('/project/A');
+  await click('MCP 插件');
+  const box = () => document.querySelector('input[name=mcp-manage-projects]');
+  expect(box().checked).toBe(false);
+  expect(box().closest('label').textContent).toContain('所有项目，包括已归档和回收站');
+  expect(document.querySelector('.privacy').textContent).toContain('按需启动桌面版');
+  box().click();
+  document.querySelector('input[value=repair]').click();
+  await tick();
+  expect(document.querySelector('.mcp-body').textContent).toContain('新建项目、重命名、归档');
+  expect(document.querySelector('.mcp-body').textContent).toContain('无法永久删除');
+  document.querySelector('input[value=project]').click();
+  await tick();
+  expect(box().closest('label').textContent).toContain('仅可管理此项目');
+  box().click();
+  await tick();
+  expect(document.querySelector('.project-notice').textContent).toContain('下载文件夹');
+  expect(document.querySelector('.tool-notice')).toBeNull();
+  await click('授权并生成配置');
+  expect(grant).toHaveBeenCalledWith('/api/projects/A/desktop-mcp', { mode: 'read', manageProjects: true });
+  expect(root.querySelector('.mcp-trigger').title).toContain('仅此项目 · 只读 · 项目管理 · 已连接');
+  expect(document.body.textContent).toContain('复制 MCP 配置');
+  expect(sseGet).toHaveBeenCalledOnce();
+  box().click();
+  await tick();
+  expect(document.body.textContent).not.toContain('复制 MCP 配置');
+  expect(document.body.textContent).toContain('重置配置');
+  document.querySelector('input[value=follow]').click();
+  await tick();
+  expect(box().checked).toBe(false);
+  document.querySelector('input[value=project]').click();
+  await tick();
+  expect(box().checked).toBe(true);
+  vi.spyOn(api, 'del').mockImplementationOnce(async () => {
+    updates.A = {};
+    return { ...disabled, follow, revision: 0 };
+  });
+  await click('撤销授权');
+  expect(box().checked).toBe(false);
+  expect(sseGet.mock.calls[0][2].signal.aborted).toBe(true);
 });
 
 it('reports the routed editor, ignores window blur and stale failures, and clears the target outside the editor', async () => {

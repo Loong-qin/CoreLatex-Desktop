@@ -8,7 +8,9 @@ CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项�
 
 **Windows 10 / 11 x64**　[下载安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe)　·　[发行说明与 SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest)
 
-**[1.6.0 更新说明](./CHANGELOG.md)**　MCP 送审后，点「编译」就能在 PDF 中预览待审修改。内置 CoreAgent 在压缩对话和切换模型时保留关键原话，收到更正后会重新判断下一步。搭配 [MCP 0.6.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.6.0)，还可在支持的外部客户端用 `/corelatex` 发起任务。
+**[1.7.0 更新说明](./CHANGELOG.md)**　搭配 [CoreLatex MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0)，智能体可在收到任务时启动桌面版，从首页搜索并打开项目，导出项目 ZIP 或下载 PDF。查看[项目管理与下载指南](desktop/Windows.md#项目管理与下载)或[下载 1.7.0 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.7.0/CoreLatex-Setup-x64.exe)。
+
+**[1.6.0 更新说明](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.6.0)**　MCP 送审后，点「编译」就能在 PDF 中预览待审修改。内置 CoreAgent 在压缩对话和切换模型时保留关键原话，收到更正后会重新判断下一步。搭配 [MCP 0.6.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.6.0)，还可在支持的外部客户端用 `/corelatex` 发起任务。
 
 **联系作者**　[qinloong23@gmail.com](mailto:qinloong23@gmail.com)　·　[MIT 开源许可](./LICENSE)
 
@@ -149,16 +151,22 @@ CoreAgent 可以编写 TikZ 插图，也可以用 Python、NumPy、Pandas 和 Ma
 
 1. 将[自动安装提示词](https://github.com/Loong-qin/CoreLatex-MCP#让智能体自动安装最新版)交给自己的智能体。它可以为 Codex、Cursor、Claude Code 或 Claude Desktop 安装、注册并验证插件。
 2. 打开论文，进入「MCP 插件 → 授权与接入 → 自动跟随」，选择「只读」或「修复」并点击「开启自动跟随」。只读可以查阅文件并试编译。修复还允许改动草稿及补齐核实缺失的 TeX 宏包。自动安装的客户端无需复制配置。
-3. 在外部智能体输入 `/corelatex 修复编译错误，保留数据和表格风格，检查第一页并提交审核`。打开「MCP 插件 → 任务」可以看当前操作和最近结果、回答问题、停止单项任务或进入审阅。
+3. 在外部智能体输入 `用 CoreLatex 修复编译错误，保留数据和表格风格，检查第一页并提交审核`。打开「MCP 插件 → 任务」可以看当前操作和最近结果、回答问题、停止单项任务或进入审阅。
 4. 提交后可直接点「编译」或按 Ctrl+S，在右侧查看待审稿。当前文件的修改会在空闲的源码编辑器里自动高亮，也可以从「合并更改」进入「逐条审查」。绿色内容可编辑，只有保留的内容才写入原稿。附件与删除按文件确认。已提交的修改在断开后仍可审阅，未提交的项目草稿随连接结束而丢弃。
 
-**使用 /corelatex 指令**。CoreLatex-MCP 0.6.0 安装器会为 Codex、Cursor 和 Claude Code 添加指令。已有连接可在插件仓库运行 `.\install.ps1 -Client codex -CommandOnly`，保留原有配置。Codex CLI 可用 `$corelatex`。Claude Desktop 等客户端可选择 MCP 提示 `corelatex` 或直接说“用 CoreLatex”并说明任务。详见 [Windows 指令与任务说明](desktop/Windows.md#用-corelatex-发起任务)。
+**指令入口**　Codex 可输入 `$corelatex` 并附上任务，斜杠菜单显示技能时也可选择 `/corelatex`。Cursor 和 Claude Code 可使用 `/corelatex`。其他客户端可选 MCP 提示 `corelatex` 或直接说“用 CoreLatex”。详见 [Windows 指令说明](desktop/Windows.md#用-corelatex-发起任务)。
+
+**从项目首页开始工作**　在「授权与接入」中勾选「项目管理」，再开启或重置授权。自动跟随可访问本人所有项目，包括归档和回收站。单项目连接仍限原项目。只读模式可管理标签、导出项目和下载 PDF。搭配「修复」可改名、归档、取消归档、移入回收站和恢复项目，新建项目还需自动跟随。已有授权不会自动扩大。
+
+> `$corelatex 查找名称含“2-2”的项目。如果只有一个匹配，打开它并下载正式 PDF 和项目 ZIP，告诉我保存路径。`
 
 **待审稿与提交快照。** 顶栏「编译」使用当前正文、尚未应用的提案和有效的手改草稿，包含新增文件、附件替换和待删除项。涉及未写入的内容时，桌面版在副本中编译，右侧标注「待审稿」，正式 PDF 和版本历史保持不变。保留或撤销后，正在查看的待审预览会随决定更新。「草稿 PDF」始终显示 MCP 提交时的快照。
 
-**完整工具可选开启。** 桌面版 1.6.0 搭配 CoreLatex-MCP 0.6.0，可按需查看当前源码选区、光标、未保存的上下文和 PDF 当前页。「修复」模式还能[仅修改选中片段](https://github.com/Loong-qin/CoreLatex-MCP#让智能体操作选中的文字)，或让智能体[导入本机 PDF 或图片](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)、修改引用、试编译并一起送审。附件和正文可分别审核。已有授权保持原范围。扩展后可按设置使用工作区、项目记忆、技能、联网查询和协作。工作区、记忆和依赖操作立即生效。脚本沿用桌面端隔离与执行设置。使用内置多智能体协作会消耗已配置模型的额度。详见 [Windows 使用说明](desktop/Windows.md)。
+**完整工具可选开启。** 桌面版 1.7.0 搭配 CoreLatex MCP 0.7.0，可按需查看当前源码选区、光标、未保存的上下文和 PDF 当前页。「修复」模式还能[仅修改选中片段](https://github.com/Loong-qin/CoreLatex-MCP#让智能体操作选中的文字)，或让智能体[导入本机 PDF 或图片](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)、修改引用、试编译并一起送审。附件和正文可分别审核。已有授权保持原范围。扩展后可按设置使用工作区、项目记忆、技能、联网查询和协作。工作区、记忆和依赖操作立即生效。脚本沿用桌面端隔离与执行设置。使用内置多智能体协作会消耗已配置模型的额度。详见 [Windows 使用说明](desktop/Windows.md)。
 
-**目标项目随新任务确定。** 从 A 切到 B 时，正在进行的任务仍在 A 中编译并提审。结束或放弃后发起的新任务才会跟随 B。明确指定完整名称时，插件只匹配已打开的项目。没有活动项目或出现重名时，请先选中目标标签再说“当前项目”。
+**没有选中项目也能开始。** 首次授权后，在「MCP 插件 → 授权与接入」勾选「项目管理」并更新授权。使用自动跟随时，客户端可按名称查找本人项目，按项目 ID 区分同名论文。可以直接说“用 CoreLatex 打开名称含 2-2 的论文，下载正式 PDF”。切换标签不会改变已开始任务的目标。
+
+**直接生效的项目操作**　「只读 + 项目管理」可控制标签、查看项目列表（包括归档和回收站）、导出 ZIP 和下载 PDF。「修复 + 项目管理」还可以新建、重命名、归档、取消归档、移入回收站和恢复。新建仅限自动跟随。关闭标签保留文件，删除可恢复。
 
 **需要只授权一篇论文时**，请关闭自动跟随，选「仅此项目」并复制单独的 MCP 配置。两种授权可独立重置或撤销。开启自动跟随后，同一 Windows 账户内可以读取本机授权文件的客户端均可跟随。自动安装的客户端在重置后会读取新授权，停止访问请撤销。
 

@@ -33,10 +33,22 @@ const selected = computed(() => status.value?.[scope.value]);
 const connected = computed(() => status.value?.follow?.active || status.value?.project.active);
 const mode = ref('read');
 const extended = ref(false);
+const manageProjects = ref(false);
 const answers = ref(Object.create(null));
 const error = ref('');
 const issued = ref(false);
-const canCopy = computed(() => issued.value && mode.value === selected.value?.mode && extended.value === selected.value?.extended);
+function matchesPermissions(grant, permissions) {
+  return grant?.mode === permissions.mode && grant.extended === !!permissions.extended &&
+    grant.manageProjects === !!permissions.manageProjects;
+}
+const permissions = computed(() => ({
+  mode: mode.value,
+  ...(extended.value && { extended: true }),
+  ...(manageProjects.value && { manageProjects: true }),
+}));
+const projectWrites = computed(() => (manageProjects.value && mode.value === 'repair') ||
+  (selected.value?.manageProjects && selected.value.mode === 'repair'));
+const canCopy = computed(() => issued.value && matchesPermissions(selected.value, permissions.value));
 const manualCopy = ref(false);
 const field = ref(null);
 const help = ref(null);
@@ -53,7 +65,8 @@ function stateLabel(id) {
   const grant = status.value[id];
   if (!grant) return '当前版本不支持';
   if (!grant.enabled) return '未授权';
-  return (grant.mode === 'repair' ? '修复' : '只读') + (grant.extended ? ' · 完整工具' : '') + (grant.active ? ' · 已连接' : ' · 已授权');
+  return (grant.mode === 'repair' ? '修复' : '只读') + (grant.extended ? ' · 完整工具' : '') +
+    (grant.manageProjects ? ' · 项目管理' : '') + (grant.active ? ' · 已连接' : ' · 已授权');
 }
 const summary = computed(() => [
   ...activities.value.map(mcpTaskLabel),
@@ -90,6 +103,7 @@ function close() {
 function selectPermissions() {
   mode.value = selected.value?.mode || 'read';
   extended.value = !!selected.value?.extended;
+  manageProjects.value = !!selected.value?.manageProjects;
 }
 watch(scope, () => {
   ++opening;
@@ -97,7 +111,7 @@ watch(scope, () => {
   error.value = '';
   selectPermissions();
 }, { flush: 'sync' });
-watch([mode, extended], () => {
+watch([mode, extended, manageProjects], () => {
   if (manualCopy.value) {
     hideManualCopy();
     error.value = '';
@@ -128,7 +142,7 @@ watch(status, (next, last) => {
   if (!next.follow) scope.value = 'project';
   const previous = last?.[scope.value];
   if (selected.value.mode !== previous?.mode || selected.value.enabled !== previous?.enabled ||
-      selected.value.extended !== previous?.extended) {
+      selected.value.extended !== previous?.extended || selected.value.manageProjects !== previous?.manageProjects) {
     clearConfig();
     selectPermissions();
   }
@@ -157,7 +171,7 @@ async function authorize(revoke = false) {
   const session = opening;
   const automatic = follow.value;
   const target = automatic ? endpoint + '?scope=follow' : endpoint;
-  let updatingFollow = false;
+  let requested = false;
   beginAction(revoke ? 'revoke' : 'generate');
   error.value = '';
   try {
@@ -170,16 +184,16 @@ async function authorize(revoke = false) {
       }
     }
     clearConfig();
-    updatingFollow = automatic;
-    const permissions = { mode: mode.value, ...(extended.value && { extended: true }) };
-    const result = revoke ? await api.del(target) : await api.post(target, permissions, options);
+    requested = true;
+    const requestedPermissions = permissions.value;
+    const result = revoke ? await api.del(target) : await api.post(target, requestedPermissions, options);
     if (!current() || session !== opening) return;
     if (automatic && !result.follow) throw new Error('无法确认自动跟随授权，请更新桌面版。');
     updateStatus(result);
     if (revoke) ui.toast(automatic ? '已撤销自动跟随授权' : '已撤销此项目的 MCP 授权');
     else {
       if (!selected.value.enabled || !result.config?.mcpServers?.corelatex) throw new Error('未收到配置，请重置后重试。');
-      if (selected.value.mode !== permissions.mode || selected.value.extended !== !!permissions.extended) {
+      if (!matchesPermissions(selected.value, requestedPermissions)) {
         throw new Error('授权与所选权限不符，请更新桌面版后重新授权。');
       }
       config = JSON.stringify(result.config, null, 2);
@@ -188,7 +202,11 @@ async function authorize(revoke = false) {
   } catch (e) {
     if (current() && session === opening) error.value = e.message || '更新 MCP 授权失败。';
   } finally {
-    if (updatingFollow) mcpWorkspace?.notifyFollowChange();
+    if (requested && mcpWorkspace) {
+      if (automatic) mcpWorkspace.notifyFollowChange();
+      // A fixed grant can also keep project management available on the home page.
+      void mcpWorkspace.sync();
+    }
     endAction();
   }
 }
@@ -230,10 +248,13 @@ function navigate(filePath) {
 }
 
 const commandExample = computed(() => {
-  const grant = selected.value?.enabled ? selected.value : { mode: mode.value, extended: extended.value };
-  if (grant.mode === 'read') return '/corelatex 检查当前论文的编译错误和引用，只给出诊断。';
-  if (grant.extended) return '/corelatex 只润色当前选区，保留公式和引用，编译后提交审阅。';
-  return '/corelatex 修复当前论文的编译错误，保留原有内容，验证后提交审阅。';
+  const grant = selected.value?.enabled ? selected.value : permissions.value;
+  if (grant.manageProjects) return follow.value
+    ? '用 CoreLatex 列出我的项目，打开「毕业论文」，导出已保存的项目 ZIP 并下载正式 PDF。'
+    : '用 CoreLatex 打开授权的项目，下载正式 PDF，再关闭项目标签。';
+  if (grant.mode === 'read') return '用 CoreLatex 检查当前论文的编译错误和引用，只给出诊断。';
+  if (grant.extended) return '用 CoreLatex 只润色当前选区，保留公式和引用，编译后提交审阅。';
+  return '用 CoreLatex 修复当前论文的编译错误，保留原有内容，验证后提交审阅。';
 });
 
 async function copy(kind) {
@@ -311,7 +332,7 @@ async function copy(kind) {
             </span>
           </label>
         </div>
-        <p v-if="follow">同一 Windows 账户下的本机客户端可访问所有已打开的项目。切换标签只影响新任务。</p>
+        <p v-if="follow">同一 Windows 账户下的本机客户端默认可访问所有已打开的项目。切换标签只影响新任务。</p>
         <p v-else>此配置只访问当前项目，切换标签不影响连接。<template v-if="status?.follow?.enabled">自动跟随仍有效，需单独撤销。</template></p>
       </fieldset>
       <fieldset v-if="!store.readOnly" :disabled="!!busy || !status">
@@ -330,27 +351,38 @@ async function copy(kind) {
           <input v-model="extended" type="checkbox" name="mcp-extended" />
           <span><strong>完整工具</strong><small>{{ mode === 'repair' ? '可导入本机 PDF 和图片，按设置使用工作区、记忆和联网。' : '按系统设置使用工作区、记忆、技能与联网。' }}</small></span>
         </label>
+        <label class="extended">
+          <input v-model="manageProjects" type="checkbox" name="mcp-manage-projects" />
+          <span><strong>项目管理</strong><small>{{ follow ? '可查看你的所有项目，包括已归档和回收站中的项目。' : '仅可管理此项目，包括查看归档和回收站状态。' }}可操作标签、导出 ZIP 和下载 PDF。</small></span>
+        </label>
       </fieldset>
       <p v-else>当前项目只读，无法生成新配置。</p>
+      <p v-if="manageProjects || selected?.manageProjects" class="project-notice">
+        只读模式也可打开正常项目、切换和关闭标签。关闭标签不会删除项目。已保存的项目 ZIP 和正式 PDF 会存入本机下载文件夹。已归档项目可下载，回收站中的项目不可下载。
+      </p>
+      <p v-if="projectWrites" class="project-notice">
+        <strong>项目管理操作会直接生效。</strong>修复模式可<template v-if="follow">新建项目、</template>重命名、归档、取消归档、移入回收站和恢复{{ follow ? '项目' : '此项目' }}，无法永久删除。<template v-if="!follow">新建项目需授权自动跟随。</template>
+      </p>
       <p v-if="extended || selected?.extended" class="tool-notice">
         完整工具可按需读取当前源码选区和未保存的上下文。
         <template v-if="(extended && mode === 'repair') || (selected?.extended && selected.mode === 'repair')">修复可直接修改工作区和记忆、安装依赖，脚本受系统设置限制。</template>内置协作会消耗已配置模型的额度。
       </p>
       <p v-if="mode === 'repair' || selected?.mode === 'repair'" class="review">
-        保留前可点击「编译」查看待审稿。在「合并更改」中逐条审阅，只有保留的修改才会写入项目。使用同一年份 TeX Live 的项目共享宏包。
+        保留前可点击「编译」查看待审稿。在「合并更改」中逐条审阅，只有保留的文稿修改才会写入正文。使用同一年份 TeX Live 的项目共享宏包。
       </p>
-      <p class="privacy">重启后授权仍有效。智能体可能向模型服务发送项目文件、风格、记忆和 PDF 预览。</p>
+      <p class="privacy">重启后授权仍有效。客户端在实际连接时可按需启动桌面版。智能体可能向模型服务发送项目文件、风格、记忆和 PDF 预览。</p>
       <div class="setup">
         <details ref="help">
-          <summary><el-icon aria-hidden="true"><ArrowRight /></el-icon>接入说明与 /corelatex 指令</summary>
+          <summary><el-icon aria-hidden="true"><ArrowRight /></el-icon>接入说明与任务示例</summary>
           <code>{{ repository }}</code>
           <template v-if="follow">
             <p>可让智能体按仓库 README 自动安装，无需复制配置。</p>
             <p>新任务默认使用当前项目，也可按名称指定其他已打开的项目。任务完成或放弃后解除锁定。</p>
           </template>
           <p v-else>生成配置后，粘贴到可信客户端的 MCP 设置中。两种授权可分别重置或撤销。</p>
-          <p>在外部智能体输入 /corelatex 并附上任务。Codex 命令行可用 $corelatex。已配置 MCP 的用户可按仓库 README 单独补装指令。</p>
-          <p>也可选择 MCP 提示 corelatex，或直接说“用 CoreLatex”并说明任务。</p>
+          <p>可直接说“用 CoreLatex”并说明任务。Codex 安装技能后也可输入 $corelatex 并附上任务。仅在客户端支持时使用 /corelatex。</p>
+          <p>旧授权的范围保持不变。未开启项目管理时，自动跟随只能列出已打开的项目，单项目授权只能列出此项目。两者均不能操作标签、导出 ZIP 或下载 PDF。</p>
+          <p v-if="manageProjects || selected?.manageProjects">ZIP 默认不含工作区，加入工作区还需开启「完整工具」。如需本次任务的试编译预览 PDF，请在任务结束前明确要求下载。</p>
           <div class="command-example">
             <code>{{ commandExample }}</code>
             <el-button size="small" text :icon="CopyDocument" @click="copy('command')">复制示例</el-button>
@@ -430,9 +462,9 @@ async function copy(kind) {
 p { color: var(--fg-dim); margin: 0; }
 fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
 legend { font-weight: 600; padding: 0; }
-fieldset p, .review, .tool-notice { font-size: 12px; }
+fieldset p, .review, .tool-notice, .project-notice { font-size: 12px; }
 fieldset p { margin-top: 6px; }
-.review, .tool-notice { margin-top: -6px; }
+.review, .tool-notice, .project-notice { margin-top: -6px; }
 .choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
 .extended { margin-top: 8px; }
 label { display: flex; align-items: center; gap: 8px; padding: 9px 10px; cursor: pointer; border: 1px solid var(--border); border-radius: 8px; }

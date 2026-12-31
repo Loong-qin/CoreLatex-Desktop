@@ -13,6 +13,7 @@ import { createMcpTaskSession, McpError, mcpPreview, pruneMcpPreviews } from './
 import { desktopMcpWorkspace, publishMcpProfile, clearMcpProfile } from './services/desktopMcpWorkspace.js';
 import { desktopMcpActivity } from './services/desktopMcpActivity.js';
 import { mountMcpEditor } from './services/desktopMcpEditor.js';
+import { desktopMcpProjects } from './services/desktopMcpProjects.js';
 
 const plugin = fileURLToPath(new URL('../mcp/corelatex-mcp.mjs', import.meta.url));
 const hex = () => randomBytes(32).toString('hex');
@@ -68,7 +69,7 @@ function accept(socket, grant, token) {
       connected = true;
       grant.online++;
       session = createMcpTaskSession(grant, abort.signal);
-      return send({ ready: true });
+      return send({ ready: true, scope: grant.scope, projectTools: true, workspaceReady: grant.workspaceReady() });
     }
     if (!Number.isSafeInteger(frame?.id) || typeof frame.tool !== 'string' ||
         !frame.args || typeof frame.args !== 'object' || Array.isArray(frame.args)) return close();
@@ -93,22 +94,26 @@ export function mountDesktopMcp(app, user) {
   db.exec("CREATE TABLE IF NOT EXISTS desktop_mcp_grants (project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, mode TEXT NOT NULL CHECK(mode IN ('read','repair')), seed TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS desktop_mcp_follow (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, mode TEXT NOT NULL CHECK(mode IN ('read','repair')), seed TEXT NOT NULL)");
   for (const table of ['desktop_mcp_grants', 'desktop_mcp_follow']) {
-    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'extended')) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN extended INTEGER NOT NULL DEFAULT 0 CHECK(extended IN (0,1))`);
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name);
+    for (const flag of ['extended', 'manage_projects']) {
+      if (!columns.includes(flag))
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${flag} INTEGER NOT NULL DEFAULT 0 CHECK(${flag} IN (0,1))`);
     }
   }
-  const workspace = desktopMcpWorkspace(db, user);
+  const workspace = desktopMcpWorkspace();
   const editor = mountMcpEditor(app, workspace, McpError);
   const activity = desktopMcpActivity();
-  app.post('/api/desktop/mcp/workspace', express.json({ limit: '64kb' }), (req, res) => {
+  const projects = desktopMcpProjects({ db, user, workspace, editor, activity });
+  app.post('/api/desktop/mcp/workspace', express.json({ limit: '64kb' }), asyncHandler(async (req, res) => {
+    await ready;
     workspace.update(req.body ?? {});
-    res.json({ ok: true });
-  });
+    res.json({ ok: true, manageProjects: [...grants.values()].some(grant => grant.manageProjects) });
+  }));
   const grants = new Map(), revisions = new Map();
   const projectRevisions = id => revisions.get(id) ?? { revision: 0, workspaceRevision: 0, memoryRevision: 0 };
   const follow = Symbol('follow');
-  const fixedRow = db.prepare('SELECT mode,seed,extended FROM desktop_mcp_grants WHERE project_id=?');
-  const followRow = db.prepare('SELECT mode,seed,extended FROM desktop_mcp_follow WHERE user_id=?');
+  const fixedRow = db.prepare('SELECT mode,seed,extended,manage_projects FROM desktop_mcp_grants WHERE project_id=?');
+  const followRow = db.prepare('SELECT mode,seed,extended,manage_projects FROM desktop_mcp_follow WHERE user_id=?');
   const stored = id => id === follow ? followRow.get(user.id) : fixedRow.get(id);
   let closed = false;
   function stop(id) {
@@ -120,17 +125,19 @@ export function mountDesktopMcp(app, user) {
     activity.revoke(grant);
     if (id === follow) clearMcpProfile(grant.token);
   }
-  const activate = async (project, { mode, seed, extended }, persist = false) => {
+  const activate = async (project, { mode, seed, extended, manageProjects }, persist = false) => {
     const id = project?.id ?? follow;
     const key = project ? ['desktop-mcp-v1', project.public_id, mode, seed] : ['desktop-mcp-follow-v1', user.id, mode, seed];
     // Preserve existing basic credentials byte for byte. Even the same seed
     // must produce a different credential for an extended grant.
     if (extended) key.push('extended');
+    if (manageProjects) key.push('manage-projects');
     const token = mac(getJwtSecret(), JSON.stringify(key));
     const grantId = createHash('sha256').update(token).digest('hex').slice(0, 32);
     const grant = {
-      grantId, mode, user, token, scope: project ? 'project' : 'follow', ...(extended && { extended: true }),
+      grantId, mode, user, token, scope: project ? 'project' : 'follow', extended, manageProjects,
       clients: new Set(), locks: new Map(), online: 0,
+      workspaceReady: () => workspace.snapshot().ready,
       notify(target, key = 'revision') {
         const counters = projectRevisions(target.id);
         counters[key]++;
@@ -140,28 +147,24 @@ export function mountDesktopMcp(app, user) {
       readEditor(target, options, signal) {
         return editor.request(this.current(target), options, signal);
       },
-      select(name) {
-        // The workspace is consulted exactly once, at task creation.
-        const selected = project ?? { public_id: workspace.target(name) };
-        const live = this.current(selected);
-        if (project && name !== undefined && name !== live.name)
-          throw new McpError('PROJECT_SCOPE', '此配置只能操作已单独授权的项目。');
-        return live;
-      },
-      current(target) {
+      assertActive() {
         assertWorkAdmission(db);
         const active = stored(id);
         const account = db.prepare('SELECT status FROM users WHERE id=?').get(user.id);
         if (closed || grants.get(id) !== grant || active?.seed !== seed || active.mode !== mode ||
-            active.extended !== Number(extended) || account?.status !== 'active')
+            active.extended !== Number(extended) || active.manage_projects !== Number(manageProjects) || account?.status !== 'active')
           throw new HttpError(403, '连接已撤销，请在桌面版中重新连接。');
-        const live = requireProjectAccess(user, target.public_id, { write: true }).project;
+      },
+      current(target, { includeInactive = false } = {}) {
+        this.assertActive();
+        const live = requireProjectAccess(user, target.public_id, { write: !(manageProjects && includeInactive) }).project;
         if ((target.id != null && live.id !== target.id) || (project && live.id !== project.id) || live.owner_id !== user.id)
           throw new HttpError(403, '不可访问此项目。');
         checkedDirectory(projectDir(live.id));
         return live;
       },
     };
+    projects.bind(grant, project);
     activity.bind(grant);
     const server = grant.server = net.createServer(socket => accept(socket, grant, token));
     server.maxConnections = 8;
@@ -178,14 +181,14 @@ export function mountDesktopMcp(app, user) {
       if (closed) throw new HttpError(503, '桌面版正在退出。');
       if (id === follow) {
         db.transaction(() => {
-          if (persist) db.prepare('INSERT OR REPLACE INTO desktop_mcp_follow(user_id,mode,seed,extended) VALUES(?,?,?,?)')
-            .run(user.id, mode, seed, Number(extended));
+          if (persist) db.prepare('INSERT OR REPLACE INTO desktop_mcp_follow(user_id,mode,seed,extended,manage_projects) VALUES(?,?,?,?,?)')
+            .run(user.id, mode, seed, Number(extended), Number(manageProjects));
           publishMcpProfile(token);
         })();
       } else if (persist) {
         requireProjectAccess(user, project.public_id, { write: true });
-        db.prepare('INSERT OR REPLACE INTO desktop_mcp_grants(project_id,mode,seed,extended) VALUES(?,?,?,?)')
-          .run(project.id, mode, seed, Number(extended));
+        db.prepare('INSERT OR REPLACE INTO desktop_mcp_grants(project_id,mode,seed,extended,manage_projects) VALUES(?,?,?,?,?)')
+          .run(project.id, mode, seed, Number(extended), Number(manageProjects));
       }
       stop(id);
       grants.set(id, grant);
@@ -195,10 +198,11 @@ export function mountDesktopMcp(app, user) {
   const available = process.platform === 'win32' && fs.existsSync(plugin);
   const restore = async () => {
     if (!available) return;
-    const rows = db.prepare('SELECT p.id,p.public_id,g.mode,g.seed,g.extended FROM desktop_mcp_grants g JOIN projects p ON p.id=g.project_id WHERE p.owner_id=?').all(user.id);
+    const rows = db.prepare('SELECT p.id,p.public_id,g.mode,g.seed,g.extended,g.manage_projects FROM desktop_mcp_grants g JOIN projects p ON p.id=g.project_id WHERE p.owner_id=?').all(user.id);
     const global = stored(follow);
     if (global) rows.push(global);
-    await Promise.all(rows.map(p => activate(p.id == null ? null : p, { mode: p.mode, seed: p.seed, extended: p.extended === 1 })
+    await Promise.all(rows.map(p => activate(p.id == null ? null : p, {
+      mode: p.mode, seed: p.seed, extended: p.extended === 1, manageProjects: p.manage_projects === 1 })
       .catch(() => console.error('[MCP] 无法恢复授权，请重新生成配置。'))));
   };
   const ready = restore();
@@ -206,7 +210,7 @@ export function mountDesktopMcp(app, user) {
     const state = key => {
       const row = stored(key);
       return { enabled: !!row, mode: row?.mode ?? null, active: !!grants.get(key)?.online,
-        ...(row?.extended === 1 && { extended: true }) };
+        ...(row?.extended === 1 && { extended: true }), ...(row?.manage_projects === 1 && { manageProjects: true }) };
     };
     const activities = activity.list(id), recentTasks = activity.recent(id);
     return { ...state(id), ...projectRevisions(id), ...(activities.length && { activities }),
@@ -247,13 +251,14 @@ export function mountDesktopMcp(app, user) {
     if (req.method !== 'POST') return res.sendStatus(405);
     assertWorkAdmission(db);
     if (!available) throw new HttpError(503, '请使用包含 MCP 插件的 Windows 桌面版。');
-    const { mode, extended = false } = req.body ?? {};
+    const { mode, extended = false, manageProjects = false } = req.body ?? {};
     if (!['read', 'repair'].includes(mode)) throw new HttpError(400, '请选择只读或修复模式。');
     if (typeof extended !== 'boolean') throw new HttpError(400, '请明确选择是否启用完整工具。');
+    if (typeof manageProjects !== 'boolean') throw new HttpError(400, '请明确选择是否允许项目管理。');
     requireProjectAccess(user, project.public_id, { write: true });
     updating.add(id);
     try {
-      const config = await activate(id === follow ? null : project, { mode, seed: hex(), extended }, true);
+      const config = await activate(id === follow ? null : project, { mode, seed: hex(), extended, manageProjects }, true);
       res.set('Cache-Control', 'no-store').json({ ...status(project.id), config });
     } finally { updating.delete(id); }
   }));

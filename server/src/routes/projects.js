@@ -9,11 +9,11 @@ import { getDb } from '../db.js';
 import { cancelProjectRuns } from '../services/agent/runs.js';
 import { refreshProjectRoomPermissions, removeProjectRooms } from '../collab.js';
 import { DESKTOP, projectDir } from '../config.js';
-import { requireProjectAccess, touchProject } from '../access.js';
+import { requireProjectAccess } from '../access.js';
 import { assertCanCreateProject, assertStorageQuota } from '../quotas.js';
-import { asyncHandler, HttpError, isReservedName, safeJoin, projectStorageBytes, projectStorageBytesAsync, sendCancellableJson, toPosix, newPublicId } from '../util.js';
+import { asyncHandler, HttpError, isReservedName, projectStorageBytes, projectStorageBytesAsync, sendCancellableJson } from '../util.js';
 
-import { DEFAULT_TEX_VERSION, resolveTexRuntime } from '../services/texRuntimes.js';
+import { createProject, updateProjectSettings, changeProjectState, writeStarter } from '../services/projectManagement.js';
 import { archiveFilesystemPath, archiveParent, decodeZipEntries, readExportEntries, validateZipTree, writeProjectZip } from '../services/projectArchive.js';
 import { utf8Name } from '../services/rawPaths.js';
 
@@ -22,33 +22,6 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 200 * 1024 * 1024 },
 });
-
-const NEW_PROJECT_TEX = `\\documentclass[11pt]{article}
-\\usepackage{amsmath,amssymb}
-\\usepackage{graphicx}
-\\title{New Project}
-\\author{}
-\\date{\\today}
-
-\\begin{document}
-\\maketitle
-
-\\section{Introduction}
-Hello, CoreLatex!
-
-\\end{document}
-`;
-
-function writeStarter(dir, id, name) {
-  const escapes = { '\\': '\\textbackslash{}', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}' };
-  const title = name.replace(/\s+/g, ' ').replace(/[\\{}%#$&_^~]/g, c => escapes[c] || '\\' + c);
-  let source = NEW_PROJECT_TEX.replace('New Project', () => title);
-  if (DESKTOP && /[^\x00-\x7f]/.test(name)) {
-    source = source.replace('[11pt]{article}', '[11pt,fontset=yinshui]{ctexart}');
-    getDb().prepare("UPDATE projects SET compile_engine = 'xelatex' WHERE id = ?").run(id);
-  }
-  fs.writeFileSync(path.join(dir, 'main.tex'), source);
-}
 
 function rowToProject(db, r, userId, { includeSize = true } = {}) {
   const owner = db.prepare('SELECT username, display_name FROM users WHERE id = ?').get(r.owner_id);
@@ -114,17 +87,8 @@ router.get('/', asyncHandler(async (req, res) => {
 }));
 
 router.post('/', asyncHandler(async (req, res) => {
-  assertCanCreateProject(req.user);
-  const name = String(req.body?.name || '').trim();
-  if (!name) throw new HttpError(400, '项目名不能为空');
-  if (name.length > 120) throw new HttpError(400, '项目名过长');
-  const db = getDb();
-  const info = db.prepare("INSERT INTO projects (name, owner_id, public_id, tex_version) VALUES (?,?,?,?)").run(name, req.user.id, newPublicId(), DEFAULT_TEX_VERSION);
-  const id = info.lastInsertRowid;
-  const dir = projectDir(id);
-  fs.mkdirSync(dir, { recursive: true });
-  writeStarter(dir, id, name);
-  res.status(201).json({ project: rowToProject(db, db.prepare('SELECT * FROM projects WHERE id = ?').get(id), req.user.id) });
+  const project = createProject(req.user, req.body?.name);
+  res.status(201).json({ project: rowToProject(getDb(), project, req.user.id) });
 }));
 
 router.post('/import', upload.single('file'), asyncHandler(async (req, res) => {
@@ -148,10 +112,8 @@ router.post('/import', upload.single('file'), asyncHandler(async (req, res) => {
   validateZipTree(safeEntries);
   const total = safeEntries.reduce((sum, { entry }) => sum + (entry.uncompressedSize || 0), 0);
   assertStorageQuota(req.user, total);
-  const info = db.prepare("INSERT INTO projects (name, owner_id, public_id, tex_version) VALUES (?,?,?,?)").run(name, req.user.id, newPublicId(), DEFAULT_TEX_VERSION);
-  const id = info.lastInsertRowid;
+  const { id } = createProject(req.user, name, { importing: true });
   const dir = projectDir(id);
-  fs.mkdirSync(dir, { recursive: true });
   try {
     for (const { entry, name } of safeEntries) {
       const dest = archiveFilesystemPath(dir, name);
@@ -187,67 +149,16 @@ router.get('/:id', asyncHandler(async (req, res) => {
 }));
 
 router.patch('/:id', asyncHandler(async (req, res) => {
-  const { project, access } = requireProjectAccess(req.user, req.params.id, { write: true });
-  if (access !== 'owner') throw new HttpError(403, '仅拥有者可修改项目设置');
-  const { name, mainFile, compileEngine, texVersion } = req.body || {};
-  if (texVersion !== undefined) resolveTexRuntime(texVersion);
-  const db = getDb();
-  if (name !== undefined) {
-    const n = String(name).trim();
-    if (!n) throw new HttpError(400, '项目名不能为空');
-    db.prepare('UPDATE projects SET name = ? WHERE id = ?').run(n, project.id);
-  }
-  if (mainFile !== undefined) {
-    const mf = toPosix(String(mainFile));
-    safeJoin(projectDir(project.id), mf); // 路径越界校验
-    if (!/\.tex$/i.test(mf)) throw new HttpError(400, '主文件必须是 .tex 文件');
-    if (!fs.existsSync(safeJoin(projectDir(project.id), mf))) throw new HttpError(404, `主文件不存在：${mf}`);
-    db.prepare('UPDATE projects SET main_file = ? WHERE id = ?').run(mf, project.id);
-  }
-  if (compileEngine !== undefined) {
-    if (!['xelatex', 'pdflatex', 'lualatex'].includes(compileEngine)) throw new HttpError(400, '不支持的编译引擎');
-    db.prepare('UPDATE projects SET compile_engine = ? WHERE id = ?').run(compileEngine, project.id);
-  }
-  if (texVersion !== undefined) {
-    db.prepare('UPDATE projects SET tex_version = ? WHERE id = ?').run(texVersion, project.id);
-  }
-  touchProject(project.id);
+  updateProjectSettings(req.user, req.params.id, req.body || {});
   res.json({ ok: true });
 }));
 
-router.post('/:id/archive', asyncHandler(async (req, res) => {
-  const { project } = requireProjectAccess(req.user, req.params.id, { write: true });
-  getDb().prepare('UPDATE projects SET archived = 1 WHERE id = ?').run(project.id);
-  refreshProjectRoomPermissions(project.id);
-  await cancelProjectRuns(project.id);
-  res.json({ ok: true });
-}));
-
-router.post('/:id/unarchive', asyncHandler(async (req, res) => {
-  // 归档项目拒绝写操作，因此这里只校验访问身份，不走 write 校验
-  const { project, access } = requireProjectAccess(req.user, req.params.id);
-  if (access !== 'owner' && access !== 'editor') throw new HttpError(403, '无权取消归档');
-  getDb().prepare('UPDATE projects SET archived = 0 WHERE id = ?').run(project.id);
-  refreshProjectRoomPermissions(project.id);
-  res.json({ ok: true });
-}));
-
-router.post('/:id/delete', asyncHandler(async (req, res) => {
-  const { project, access } = requireProjectAccess(req.user, req.params.id);
-  if (access !== 'owner') throw new HttpError(403, '仅拥有者可删除项目');
-  getDb().prepare("UPDATE projects SET deleted = 1, updated_at = datetime('now') WHERE id = ?").run(project.id);
-  refreshProjectRoomPermissions(project.id);
-  await cancelProjectRuns(project.id);
-  res.json({ ok: true });
-}));
-
-router.post('/:id/restore', asyncHandler(async (req, res) => {
-  const { project, access } = requireProjectAccess(req.user, req.params.id);
-  if (access !== 'owner') throw new HttpError(403, '仅拥有者可恢复项目');
-  getDb().prepare('UPDATE projects SET deleted = 0 WHERE id = ?').run(project.id);
-  refreshProjectRoomPermissions(project.id);
-  res.json({ ok: true });
-}));
+for (const action of ['archive', 'unarchive', 'delete', 'restore']) {
+  router.post('/:id/' + action, asyncHandler(async (req, res) => {
+    await changeProjectState(req.user, req.params.id, action);
+    res.json({ ok: true });
+  }));
+}
 
 router.post('/:id/purge', asyncHandler(async (req, res) => {
   const db = getDb();

@@ -42,7 +42,9 @@ onMounted(() => updates?.start());
 const sessionAvailable = () => DESKTOP || !!auth.token;
 const workspaces = createProjectWorkspaces(getActivePinia());
 const activeSession = shallowRef(null);
-const mcp = DESKTOP ? useDesktopMcpWorkspace(activeSession, workspaces.sessions) : null;
+const mcp = DESKTOP ? useDesktopMcpWorkspace(activeSession, workspaces.sessions, {
+  activateProject, closeProject, updateProjectName,
+}) : null;
 const cacheNames = computed(() => workspaces.sessions.map((s) => s.cacheName));
 const projectName = (s) => s.editor.project?.name || s.context.name.value || '加载项目…';
 const sessionProjects = computed(() => workspaces.sessions.map((s) => ({
@@ -244,7 +246,14 @@ async function flushDesktop(projectId) {
   }
 }
 if (DESKTOP) window.corelatexFlush = () => flushDesktop();
-function activateProject(project) { router.push(projectPath(project)); }
+function navigateWorkspace(path, allowed) {
+  if (!allowed) return router.push(path);
+  // An MCP request can expire while loading a view or waiting for a user's
+  // decision in a route guard. Check again just before committing the route.
+  const unregister = router.beforeResolve(to => to.path !== path || allowed());
+  return router.push(path).finally(unregister);
+}
+function activateProject(project, allowed) { return navigateWorkspace(projectPath(project), allowed); }
 function updateProjectName(projectId, name) {
   const session = workspaces.sessions.find(s => s.publicId === String(projectId));
   if (!session) return;
@@ -252,14 +261,18 @@ function updateProjectName(projectId, name) {
   session.context.name.value = name;
   if (session.editor.project) session.editor.project.name = name;
 }
-async function closeProject(project) {
+async function closeProject(project, allowed) {
   const id = String(project.publicId || project.id);
-  if (DESKTOP && !await flushDesktop(id)) return;
+  const from = router.currentRoute.value;
+  if (DESKTOP && !await flushDesktop(id)) return false;
+  if (allowed && (router.currentRoute.value !== from || !allowed())) return false;
   if (route.name === 'editor' && String(route.params.id) === id) {
     const next = workspaces.sessions.find((s) => s.publicId !== id);
-    await router.push(next ? projectPath(next) : '/');
+    const failure = await navigateWorkspace(next ? projectPath(next) : '/', allowed);
+    if (failure || activeSession.value?.publicId === id || (allowed && !allowed())) return false;
   }
   workspaces.remove(id);
+  return true;
 }
 onBeforeUnmount(() => {
   updates?.stop();

@@ -134,7 +134,9 @@ it('copies the external command for the granted scope without including the cred
   document.querySelector('.mcp-dialog details').open = true;
   await select('repair');
   await click('复制示例');
-  expect(copy.mock.calls.at(-1)[0]).toMatch(/^\/corelatex .*修复/);
+  expect(copy.mock.calls.at(-1)[0]).toMatch(/^用 CoreLatex .*修复/);
+  expect(document.querySelector('.mcp-dialog details').textContent).toContain('$corelatex');
+  expect(document.querySelector('.mcp-dialog details').textContent).toContain('仅在客户端支持时使用 /corelatex');
   document.querySelector('input[name=mcp-extended]').click();
   await nextTick();
   await click('复制示例');
@@ -143,9 +145,25 @@ it('copies the external command for the granted scope without including the cred
   await select('project');
   await click('授权并生成配置');
   await click('复制示例');
-  expect(copy.mock.calls.at(-1)[0]).toMatch(/^\/corelatex .*诊断/);
+  expect(copy.mock.calls.at(-1)[0]).toMatch(/^用 CoreLatex .*诊断/);
   expect(JSON.stringify(copy.mock.calls)).not.toContain('secret-read');
   expect(post).toHaveBeenCalledOnce();
+});
+
+it('withholds the private configuration when a legacy service ignores project management', async () => {
+  mount();
+  await click('MCP 插件');
+  const box = document.querySelector('input[name=mcp-manage-projects]');
+  expect(box.checked).toBe(false);
+  box.click();
+  await click('复制示例');
+  expect(copy.mock.calls.at(-1)[0]).toContain('导出已保存的项目 ZIP');
+  await click('开启自动跟随');
+  expect(post).toHaveBeenCalledWith(followEndpoint, { mode: 'read', manageProjects: true }, expect.anything());
+  expect(document.body.textContent).toContain('授权与所选权限不符');
+  expect(button('复制 MCP 配置')).toBeUndefined();
+  expect(document.body.innerHTML).not.toContain('auto-read');
+  expect(box.checked).toBe(false);
 });
 
 it('flushes the project before granting read access, copies only on request, rotates and revokes', async () => {

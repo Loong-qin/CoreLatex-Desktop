@@ -1,5 +1,21 @@
 # CoreLatex Desktop 版本更新说明
 
+## v1.7.0（2026-12-31）
+
+[Windows x64 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.7.0/CoreLatex-Setup-x64.exe) · [发行说明与校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.7.0) · [CoreLatex MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0)
+
+### 从项目首页直接工作
+
+搭配 CoreLatex MCP 0.7.0，桌面版未运行时，智能体可在收到实际任务后启动它。没有选中标签时，也能按关键词查找授权范围内的项目，使用项目 ID 区分重名稿件。
+
+在「MCP 插件 → 授权与接入」勾选「项目管理」后，可让智能体打开、切换和关闭标签，导出项目 ZIP 或下载正式 PDF 和本次试编译的预览 PDF。文件保存在 Windows 下载文件夹，遇到同名文件会自动编号。切换标签不影响进行中的任务所绑定的项目。
+
+选择「修复」并开启「项目管理」，可新建、重命名、归档、取消归档、移入回收站和恢复项目。新建需要自动跟随授权。项目有未保存编辑或任务正在运行时，请先处理这些操作，再关闭标签、归档或移入回收站。原有授权范围保持不变。
+
+### 升级外部客户端
+
+本版内置 MCP 0.7.0。已独立安装插件的客户端也需要升级。请先结束进行中的任务，运行完整安装命令并重新加载 MCP。安装器会验证 49 个工具。Codex 可用 `$corelatex`，支持斜杠指令的客户端可用 `/corelatex`。详见 [Windows 项目管理与下载指南](desktop/Windows.md#项目管理与下载)。
+
 ## v1.6.0（2026-12-31）
 
 ### 先预览待审稿，再决定是否保留

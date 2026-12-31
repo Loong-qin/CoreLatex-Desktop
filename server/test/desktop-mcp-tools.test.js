@@ -26,14 +26,14 @@ const file = 'main.tex';
 const manuscript = ['\\documentclass{article}', '\\begin{document}', 'Alpha', 'Middle', 'Beta', '\\end{document}'].join('\n');
 after(() => { resetDb(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); });
 
-async function fixture(t, { extended = true, config = {}, intent = 'repair', contextPaging = true } = {}) {
+async function fixture(t, { extended = true, manageProjects = false, config = {}, intent = 'repair', contextPaging = true } = {}) {
   db.prepare('UPDATE settings SET agent_config=? WHERE user_id=?').run(JSON.stringify(config), user.id);
   const id = db.prepare("INSERT INTO projects(name,owner_id,public_id,tex_version) VALUES('Draft',?,lower(hex(randomblob(12))),'system')").run(user.id).lastInsertRowid;
   const project = db.prepare('SELECT * FROM projects WHERE id=?').get(id);
   const root = projectDir(id);
   fs.mkdirSync(path.join(root, '_workspace'), { recursive: true });
   fs.writeFileSync(path.join(root, file), manuscript);
-  const grant = { user, mode: 'repair', grantId: 'grant' + id, extended, locks: new Map(), current: () => project, select: () => project,
+  const grant = { user, mode: 'repair', scope: 'follow', grantId: 'grant' + id, extended, manageProjects, locks: new Map(), current: () => project, select: () => project,
     currentFile: () => file, notify() {}, reportProgress() { return { ok: true }; } };
   const session = createMcpTaskSession(grant, new AbortController().signal);
   t.after(() => session.dispose());
@@ -43,14 +43,14 @@ async function fixture(t, { extended = true, config = {}, intent = 'repair', con
 }
 
 test('each desktop tool has a matching schema and is reachable under matching permissions', async t => {
-  const { info } = await fixture(t, { config: { collaborationTier: 'full', allowRunScripts: true } });
+  const { info } = await fixture(t, { manageProjects: true, config: { collaborationTier: 'full', allowRunScripts: true } });
   for (const { function: fn } of getToolDefinitions()) {
     const plugin = tools.find(tool => tool.name === fn.name);
     assert.ok(plugin, fn.name);
     for (const key of Object.keys(fn.parameters.properties)) assert.ok(plugin.inputSchema.properties[key], fn.name + '.' + key);
   }
   assert.deepEqual(new Set(info.permissions.tools), new Set(tools.map(tool => tool.name)));
-  assert.equal(info.permissions.tools.length, 37);
+  assert.equal(info.permissions.tools.length, 49);
   assert.ok(info.permissions.filePaging);
   assert.deepEqual(info.permissions.assetFormats, ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp']);
   assert.equal(info.permissions.tools.includes('install_font'), false);

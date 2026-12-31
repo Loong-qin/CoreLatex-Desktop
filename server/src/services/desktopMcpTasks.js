@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { validateToolArguments } from '../../mcp/corelatex-mcp.mjs';
+import { projectTools, validateToolArguments } from '../../mcp/corelatex-mcp.mjs';
+import { McpError } from './desktopMcpError.js';
 import { DATA_DIR, projectDir } from '../config.js';
 import { flushProjectRooms } from '../collab.js';
 import { getDb } from '../db.js';
@@ -22,9 +23,7 @@ import { texYear, systemYear, managedBin, checkedDirectory } from './desktopTexC
 import { installPackages, packageStatus } from './desktopTexManage.js';
 import { compileProject } from './compile.js';
 
-export class McpError extends Error {
-  constructor(code, message) { super(message); this.code = code; }
-}
+export { McpError };
 function check(ok, code, message) { if (!ok) throw new McpError(code, message); }
 const validString = s => typeof s === 'string' && s.isWellFormed() && !s.includes('\0');
 const sameKey = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -415,24 +414,30 @@ export function createMcpTaskSession(grant, connectionSignal) {
       // Chunks are consecutive within one serialized, authenticated pipe.
       // A new operation, even one that fails, supersedes a partial import.
       if (tool !== 'import_asset_chunk') assets.reset();
-      if (['connect_task', 'task_status', 'discard_task', 'get_task_context'].includes(tool) || (tool === 'finish_task' && task?.finished)) {
+      if (projectTools.includes(tool) || ['connect_task', 'task_status', 'discard_task', 'get_task_context'].includes(tool) ||
+          (tool === 'finish_task' && task?.finished)) {
         const error = validateToolArguments(tool, args);
         check(!error, 'INVALID_ARGUMENTS', error);
+      }
+      // A project operation never creates, rebinds or finishes a writing task.
+      if (projectTools.includes(tool)) {
+        const active = task && !task.finished ? task : null;
+        return { result: await grant.runProjectTool(tool, args, active, connectionSignal) };
       }
       if (tool === 'connect_task') {
         check(!task || task.finished, 'TASK_ACTIVE', '已有进行中的任务。请先不传参数调用 get_task_context 核对项目、目标和约束。继续原任务无需重新连接。');
         check(['repair','read'].includes(args.intent) && validString(args.goal) && args.goal.trim() && args.goal.length <= 8000,
           'INVALID_TASK', '请指定任务类型和目标。');
         check(args.intent === 'read' || grant.mode === 'repair', 'READ_ONLY', '此配置只允许读取和诊断。');
-        check(args.projectName === undefined || (validString(args.projectName) && args.projectName.trim() && args.projectName.length <= 120),
-          'INVALID_TASK', '请提供有效的项目名称，或省略名称使用当前项目。');
-        const project = grant.select(args.projectName);
+        const project = await grant.select(args, connectionSignal);
+        connectionSignal.throwIfAborted();
         // Cancelling one task must not revoke its grant, close the pipe or
         // abort a later task that reuses the same client connection.
         const controller = new AbortController();
         const signal = AbortSignal.any([connectionSignal, controller.signal]);
         task = { project, user, signal, projectDir: projectDir(project.id), taskId: randomUUID(), goal: args.goal,
           ...taskState(projectDir(project.id), args.goal), extended: grant.extended === true,
+          manageProjects: !!grant.manageProjects, scope: grant.scope,
           contextPaging, updateContext: () => updateVersion(memoryContextVersion(task)),
           intent: args.intent, changesetBuffer: [], resolved: new Map(), installed: [], mcpAccess: access,
           agentConfig: { confirmBeforeApply: true }, compilationCache: createCompilationCache({ signal }) };

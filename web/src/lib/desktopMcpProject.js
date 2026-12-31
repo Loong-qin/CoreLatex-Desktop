@@ -2,15 +2,17 @@ import { computed, ref, shallowRef } from 'vue';
 import { api } from '../api.js';
 import { notifyAgentCompletion, notifyAgentQuestion } from './agentCompletionSound.js';
 
-function readGrant({ enabled, mode, active, extended = false }) {
+function readGrant({ enabled, mode, active, extended = false, manageProjects = false }) {
   if (typeof enabled !== 'boolean' || typeof active !== 'boolean' || typeof extended !== 'boolean' ||
-      (enabled && !['read', 'repair'].includes(mode))) throw new Error('无法确认 MCP 授权状态。');
-  return { enabled, mode: enabled ? mode : null, active, extended: enabled && extended };
+      typeof manageProjects !== 'boolean' || (enabled && !['read', 'repair'].includes(mode))) {
+    throw new Error('无法确认 MCP 授权状态。');
+  }
+  return { enabled, mode: enabled ? mode : null, active, extended: enabled && extended, manageProjects: enabled && manageProjects };
 }
 
 // Whitelist the status fields. An authorization response may also carry a
 // private client configuration that must never enter the workspace.
-function readStatus(result) {
+export function readMcpStatus(result) {
   const { revision, workspaceRevision = 0, memoryRevision = 0, follow, activities = [], recentTasks = [] } = result;
   if (![revision, workspaceRevision, memoryRevision].every(Number.isSafeInteger) ||
       !Array.isArray(activities) || !Array.isArray(recentTasks)) throw new Error('无法确认 MCP 任务状态。');
@@ -89,7 +91,7 @@ export function createDesktopMcpProject(store, { agent, onResult } = {}) {
   }
   function updateStatus(result) {
     const previous = status.value;
-    const next = readStatus(result);
+    const next = readMcpStatus(result);
     status.value = next;
     syncError.value = '';
     if (!previous) { loadedMemoryRevision = next.memoryRevision; return; }

@@ -102,10 +102,13 @@ test('extended desktop MCP grants, document context and interactive tasks', {
     const automatic = await pair(follow, { mode: 'repair' });
     await close();
     // Recreate the two pre-upgrade schemas in the disposable test database.
-    db.exec('ALTER TABLE desktop_mcp_grants DROP COLUMN extended; ALTER TABLE desktop_mcp_follow DROP COLUMN extended');
+    for (const table of ['desktop_mcp_grants', 'desktop_mcp_follow']) {
+      db.exec(`ALTER TABLE ${table} DROP COLUMN extended; ALTER TABLE ${table} DROP COLUMN manage_projects`);
+    }
     await start();
     const state = await api(a);
     assert.ok(!('extended' in state) && !('extended' in state.follow));
+    assert.ok(!state.manageProjects && !state.follow.manageProjects);
     await api(workspace, 'POST', snapshot);
     for (const config of [fixed, automatic]) {
       const call = await client(t, config);

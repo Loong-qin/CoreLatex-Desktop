@@ -233,10 +233,13 @@ watch(() => auth.user, (user) => {
   if (user) collaboration?.setCollabUser(user.displayName || user.username);
 }, { immediate: true });
 
-onMounted(() => {
+function refreshProjects() {
+  clearTimeout(searchTimer);
   load();
   refreshUsage();
-});
+}
+onMounted(refreshProjects);
+if (workspace?.mcp) watch(workspace.mcp.projectListRevision, refreshProjects);
 
 // 后端只认项目唯一哈希 publicId(数字自增编号不再解析,防枚举),所有操作接口统一走它
 const pid = (p) => p.publicId || p.id;
