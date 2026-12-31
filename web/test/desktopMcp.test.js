@@ -58,6 +58,7 @@ beforeEach(() => {
   status = { ...disabled, follow: noFollow };
   pending = [];
   vi.spyOn(useUiStore(pinia), 'toast').mockImplementation(() => {});
+  vi.spyOn(useUiStore(pinia), 'confirm').mockResolvedValue(true);
   copy = vi.fn().mockResolvedValue();
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: copy } });
   flush = vi.spyOn(desktopFiles, 'flush').mockResolvedValue();
@@ -131,12 +132,13 @@ it('exposes only the page of the visible current preview and drops the reader on
 it('copies the external command for the granted scope without including the credential or making a request', async () => {
   mount();
   await click('MCP 插件');
-  document.querySelector('.mcp-dialog details').open = true;
+  await click('接入与示例');
   await select('repair');
   await click('复制示例');
   expect(copy.mock.calls.at(-1)[0]).toMatch(/^用 CoreLatex .*修复/);
-  expect(document.querySelector('.mcp-dialog details').textContent).toContain('$corelatex');
-  expect(document.querySelector('.mcp-dialog details').textContent).toContain('仅在客户端支持时使用 /corelatex');
+  const help = document.getElementById(button('接入与示例').getAttribute('aria-controls'));
+  expect(help.textContent).toContain('$corelatex');
+  expect(help.textContent).toContain('支持斜杠指令的客户端可用 /corelatex');
   document.querySelector('input[name=mcp-extended]').click();
   await nextTick();
   await click('复制示例');
@@ -156,6 +158,7 @@ it('withholds the private configuration when a legacy service ignores project ma
   const box = document.querySelector('input[name=mcp-manage-projects]');
   expect(box.checked).toBe(false);
   box.click();
+  await click('接入与示例');
   await click('复制示例');
   expect(copy.mock.calls.at(-1)[0]).toContain('导出已保存的项目 ZIP');
   await click('开启自动跟随');
@@ -171,6 +174,7 @@ it('flushes the project before granting read access, copies only on request, rot
   await click('MCP 插件');
   await select('project');
   expect(document.querySelector('input[value=read]').checked).toBe(true);
+  await click('接入与示例');
   await click('复制地址');
   expect(copy).toHaveBeenCalledWith('https://github.com/Loong-qin/CoreLatex-MCP');
   let saved;
@@ -192,8 +196,8 @@ it('flushes the project before granting read access, copies only on request, rot
   document.querySelector('input[value=repair]').click();
   await nextTick();
   expect(document.body.textContent).toContain('合并更改');
-  expect(document.body.textContent).toContain('保留前可点击「编译」查看待审稿');
-  await click('重置配置');
+  expect(document.body.textContent).toContain('点「编译」预览待审稿');
+  await click('更新授权');
   expect(post).toHaveBeenLastCalledWith(endpoint, { mode: 'repair' }, expect.anything());
   copy.mockRejectedValueOnce(new Error('Clipboard unavailable'));
   await click('复制 MCP 配置');
@@ -245,7 +249,7 @@ it('defaults to automatic read access and rotates and revokes it independently o
   await click('复制 MCP 配置');
   expect(JSON.parse(copy.mock.calls.at(-1)[0]).mcpServers.corelatex.env.CORELATEX_MCP_TOKEN).toBe('auto-read');
   await select('repair');
-  await click('重置配置');
+  await click('更新授权');
   expect(post).toHaveBeenLastCalledWith(followEndpoint, { mode: 'repair' }, expect.anything());
   copy.mockRejectedValueOnce(new Error('Unavailable'));
   await click('复制 MCP 配置');

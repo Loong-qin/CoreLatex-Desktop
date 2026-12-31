@@ -414,8 +414,9 @@ it('enables and revokes project management independently per scope and refreshes
   await click('MCP 插件');
   const box = () => document.querySelector('input[name=mcp-manage-projects]');
   expect(box().checked).toBe(false);
-  expect(box().closest('label').textContent).toContain('所有项目，包括已归档和回收站');
-  expect(document.querySelector('.privacy').textContent).toContain('按需启动桌面版');
+  expect(box().closest('label').textContent).toContain('所有项目（含归档和回收站）');
+  await click('权限说明');
+  expect(document.querySelector('.notes').textContent).toContain('按需启动桌面版');
   box().click();
   document.querySelector('input[value=repair]').click();
   await tick();
@@ -423,7 +424,7 @@ it('enables and revokes project management independently per scope and refreshes
   expect(document.querySelector('.mcp-body').textContent).toContain('无法永久删除');
   document.querySelector('input[value=project]').click();
   await tick();
-  expect(box().closest('label').textContent).toContain('仅可管理此项目');
+  expect(box().closest('label').textContent).toContain('仅此项目');
   box().click();
   await tick();
   expect(document.querySelector('.project-notice').textContent).toContain('下载文件夹');
@@ -436,7 +437,7 @@ it('enables and revokes project management independently per scope and refreshes
   box().click();
   await tick();
   expect(document.body.textContent).not.toContain('复制 MCP 配置');
-  expect(document.body.textContent).toContain('重置配置');
+  expect(document.body.textContent).toContain('更新授权');
   document.querySelector('input[value=follow]').click();
   await tick();
   expect(box().checked).toBe(false);
@@ -447,6 +448,7 @@ it('enables and revokes project management independently per scope and refreshes
     updates.A = {};
     return { ...disabled, follow, revision: 0 };
   });
+  vi.spyOn(useUiStore(pinia), 'confirm').mockResolvedValueOnce(true);
   await click('撤销授权');
   expect(box().checked).toBe(false);
   expect(sseGet.mock.calls[0][2].signal.aborted).toBe(true);
@@ -588,7 +590,7 @@ it('requires separate opt-in for extended tools per scope and clears copies when
   box().click();
   await tick();
   expect(document.querySelector('.tool-notice').textContent).toContain('消耗已配置模型的额度');
-  expect(document.querySelector('.tool-notice').textContent).toContain('按需读取当前源码选区和未保存的上下文');
+  expect(document.querySelector('.tool-notice').textContent).toContain('读取源码选区和未保存内容');
   expect(document.querySelector('.tool-notice').textContent).not.toContain('安装依赖');
   grant.mockImplementationOnce(async () => {
     follow = { enabled: true, mode: 'read', active: false, extended: true, lockedProjects: [] };
@@ -599,9 +601,9 @@ it('requires separate opt-in for extended tools per scope and clears copies when
   expect(document.body.textContent).toContain('复制 MCP 配置');
   box().click();
   await tick();
-  expect(document.querySelector('.tool-notice')).toBeTruthy();
+  expect(document.querySelector('.effective').textContent).toContain('只读 · 完整工具');
   expect(document.body.textContent).not.toContain('复制 MCP 配置');
-  expect(document.body.textContent).toContain('重置配置');
+  expect(document.body.textContent).toContain('更新授权');
   document.querySelector('input[value=project]').click();
   await tick();
   expect(box().checked).toBe(false);

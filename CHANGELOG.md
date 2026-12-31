@@ -1,5 +1,21 @@
 # CoreLatex Desktop 版本更新说明
 
+## v1.7.1（2026-12-31）
+
+[下载 Windows x64 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.7.1/CoreLatex-Setup-x64.exe) · [发行说明与校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.7.1)
+
+### 精简 MCP 授权窗口
+
+在编辑器顶栏打开「MCP 插件」，选择授权范围和模式，按需开启「完整工具」和「项目管理」。点「权限说明」查看所选权限能做什么，点「接入与示例」复制仓库地址或任务示例。深色主题下的选中状态更清晰，窄窗口中也能看到底部操作。
+
+### 区分更新授权和重置配置
+
+- 已授权且未改动选项时，主按钮为「关闭」。更改选项后才会显示「更新授权」，并标明当前仍在生效的权限。
+- 只需更换连接凭据时，使用「重置配置」。更新、重置和撤销前均需确认，取消后原授权继续有效。
+- 确认上述操作会断开连接、使旧配置失效并丢弃未提交的草稿。请先结束任务，手动接入的客户端需在更新或重置后替换配置。
+
+本次升级保留已有授权，内置插件仍为 [CoreLatex MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0)。已使用该版本的外部客户端无需重装。详见 [Windows 使用指南](desktop/Windows.md#连接本机智能体)。
+
 ## v1.7.0（2026-12-31）
 
 [Windows x64 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.7.0/CoreLatex-Setup-x64.exe) · [发行说明与校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.7.0) · [CoreLatex MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0)

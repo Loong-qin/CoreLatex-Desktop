@@ -62,16 +62,23 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('keeps permissions visible with setup collapsed and reveals the URL if copying fails', async () => {
+it('keeps both guides collapsed until requested and the URL selectable when copying fails', async () => {
   await click(button('MCP 插件'));
   expect(query('.project').title).toBe(editor.project.name);
-  expect(query('details').open).toBe(false);
+  const access = button('权限说明'), setup = button('接入与示例');
+  const panel = tab => document.getElementById(tab.getAttribute('aria-controls'));
+  expect(panel(access).style.display).toBe('none');
+  expect(panel(setup).style.display).toBe('none');
   expect(query('fieldset p').textContent).toContain('所有已打开的项目');
   expect(query('.privacy').textContent).toContain('模型服务');
-  expect(button('复制地址').closest('details')).toBeNull();
+  await click(access);
+  expect(access.getAttribute('aria-expanded')).toBe('true');
+  await click(setup);
+  expect(access.getAttribute('aria-expanded')).toBe('false');
+  expect(panel(access).style.display).toBe('none');
   await click(button('复制地址'));
-  expect(query('details').open).toBe(true);
-  expect(query('details code').textContent).toBe(writeText.mock.calls[0][0]);
+  expect(setup.getAttribute('aria-expanded')).toBe('true');
+  expect(panel(setup).querySelector('code').textContent).toBe(writeText.mock.calls[0][0]);
   expect(query('[role=alert]').textContent).toContain('手动复制');
 });
 
@@ -80,6 +87,7 @@ it('keeps the live follow grant visible when switching to a read-only project gr
   Object.assign(status.follow, { enabled: true, active: true, mode: 'repair' });
   editor.readOnly = true;
   await click(button('MCP 插件'));
+  await click(button('权限说明'));
   expect(query('.review').textContent).toContain('逐条审阅');
   expect(query('.review').textContent).toContain('共享宏包');
   expect(query('input[name=mcp-mode]')).toBeNull();
@@ -88,8 +96,11 @@ it('keeps the live follow grant visible when switching to a read-only project gr
   await click(query('input[value=project]'));
   expect(query('fieldset p').textContent).toContain('自动跟随仍有效');
   expect(query('.review')).toBeNull();
-  expect(query('.el-dialog__footer').textContent).toContain('未提交的草稿将丢失');
-  expect(button('撤销授权')).toBeTruthy();
+  const confirm = vi.spyOn(useUiStore(pinia), 'confirm').mockResolvedValue(false);
+  const revoke = vi.spyOn(api, 'del');
+  await click(button('撤销授权'));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('未提交的草稿将丢失'), '撤销此项目的授权？', expect.anything());
+  expect(revoke).not.toHaveBeenCalled();
 });
 
 it('warns before revoking a newly issued grant and clears visible credentials on mode changes', async () => {
@@ -99,18 +110,60 @@ it('warns before revoking a newly issued grant and clears visible credentials on
   });
   await click(button('MCP 插件'));
   await click(button('开启自动跟随'));
-  expect(query('.warning').textContent).toContain('撤销会断开连接');
-  expect(query('.warning').textContent).not.toContain('重置');
+  const confirm = vi.spyOn(useUiStore(pinia), 'confirm').mockResolvedValue(false);
+  await click(button('撤销自动跟随'));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('连接将断开'), '撤销自动跟随的授权？', expect.anything());
+  expect(button('重置配置')).toBeUndefined();
   await click(button('复制 MCP 配置'));
   const field = query('textarea');
   expect(field.value).toContain('private-key');
   await click(query('input[value=repair]'));
   expect(field.value).toBe('');
-  expect(query('.warning').textContent).toContain('重置或撤销');
+  expect(button('更新授权')).toBeTruthy();
+  expect(query('.effective').textContent).toContain('只读');
   expect(query('[role=alert]')).toBeNull();
   await click(query('input[value=read]'));
   expect(query('textarea')).toBeNull();
   expect(button('复制 MCP 配置')).toBeTruthy();
+});
+
+it('keeps rotating an unchanged grant separate from applying new permissions', async () => {
+  Object.assign(status.follow, { enabled: true, active: true, mode: 'repair', extended: true, manageProjects: true });
+  const confirm = vi.spyOn(useUiStore(pinia), 'confirm').mockResolvedValue(false);
+  const post = vi.spyOn(api, 'post');
+  await tick();
+  await click(button('MCP 插件'));
+  expect(query('.main-actions').textContent.trim()).toBe('关闭');
+  expect(query('.segments').textContent).not.toContain('完整工具');
+  expect(query('.immediate').textContent).toContain('移入回收站');
+  expect(query('.immediate').textContent).toContain('直接生效');
+  await click(button('重置配置'));
+  expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('旧配置立即失效'), '重置自动跟随的授权？', expect.anything());
+  await click(query('input[value=read]'));
+  expect(query('.immediate')).toBeNull();
+  expect(button('重置配置')).toBeUndefined();
+  expect(query('.effective').textContent).toContain('修复 · 完整工具 · 项目管理');
+  await click(button('更新授权'));
+  expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('未提交的草稿将丢失'), '更新自动跟随的授权？', expect.anything());
+  expect(post).not.toHaveBeenCalled();
+  await click(query('input[value=repair]'));
+  expect(button('更新授权')).toBeUndefined();
+  expect(query('.effective')).toBeNull();
+});
+
+it('does not apply a late confirmation to another scope', async () => {
+  Object.assign(status.follow, { enabled: true, mode: 'read' });
+  const pending = Promise.withResolvers();
+  vi.spyOn(useUiStore(pinia), 'confirm').mockReturnValue(pending.promise);
+  const post = vi.spyOn(api, 'post');
+  await tick();
+  await click(button('MCP 插件'));
+  await click(button('重置配置'));
+  await click(query('input[value=project]'));
+  pending.resolve(true);
+  await tick();
+  expect(post).not.toHaveBeenCalled();
+  expect(button('授权并生成配置')).toBeTruthy();
 });
 
 it('prioritizes questions and keeps expanded answers stable through polling, retries and view switches', async () => {
