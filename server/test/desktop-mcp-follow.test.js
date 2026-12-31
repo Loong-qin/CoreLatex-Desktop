@@ -192,7 +192,13 @@ test('desktop MCP follows the workspace only when starting a task', {
     const review = await call('finish_task', summary);
     assert.equal(review.state, 'review_ready');
     assert.equal(db.prepare('SELECT project_id FROM changesets WHERE id=?').get(review.proposal.id).project_id, a.id);
-    assert.equal((await status()).revision, beforeA.revision + 1);
+    const submitted = await status();
+    assert.equal(submitted.revision, beforeA.revision + 1);
+    assert.equal(submitted.recentTasks[0].proposalId, review.proposal.id);
+    assert.equal(submitted.recentTasks[0].taskId, review.taskId);
+    assert.equal(submitted.recentTasks[0].state, 'review_ready');
+    await api(route('alpha') + '/cancel', 'POST', { taskId: review.taskId }, 409);
+    assert.equal((await call('task_status')).proposal.status, 'pending');
     assert.equal((await status('beta')).revision, beforeB.revision);
     assert.equal(fs.readFileSync(a.file, 'utf8'), a.source);
     assert.equal(fs.readFileSync(b.file, 'utf8'), b.source);

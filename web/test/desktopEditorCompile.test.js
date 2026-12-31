@@ -90,4 +90,10 @@ it.each(['ready', 'busy', 'missing'])('compiles once after batch approval only i
   await vi.waitFor(() => expect(root.querySelector('.cs-head')).toBeNull());
   expect(post).toHaveBeenCalledTimes(1);
   expect(compile).toHaveBeenCalledTimes(runtime === 'ready' ? 1 : 0);
+  if (runtime === 'busy') {
+    editor.compile.status = 'failed';
+    await nextTick();
+    expect(compile).toHaveBeenCalledOnce();
+    expect(editor.reviewCompileRequested).toBe(false);
+  }
 });

@@ -111,15 +111,18 @@ function store(key, value) {
   if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
 }
 
-async function query(pdfPath, root, artifact, args, runtime, parse) {
+// Source paths are relative to the TeX working tree. SyncTeX itself only
+// needs read access to the saved PDF and its sidecar, even after that
+// working tree has been replaced by a later preview.
+async function query({ pdf, root, queryRoot = root }, artifact, args, runtime, parse) {
   const key = [artifact.signature, root, runtime?.binDir || '', ...args].join('\0');
   const hit = cached(key);
   if (hit !== undefined) return hit;
   let task = pending.get(key);
   if (!task) {
     task = (async () => {
-      const output = await runSynctex(args, runtime, root);
-      if (output === null || (await synctexArtifact(pdfPath))?.signature !== artifact.signature) return null;
+      const output = await runSynctex(args, runtime, queryRoot);
+      if (output === null || (await synctexArtifact(pdf))?.signature !== artifact.signature) return null;
       const value = parse(output);
       store(key, value);
       return value;
@@ -133,23 +136,21 @@ async function query(pdfPath, root, artifact, args, runtime, parse) {
   }
 }
 
-export async function codeToPdf(pdfPath, filePath, line, col, runtime, projectRoot) {
-  const pdf = path.resolve(pdfPath);
-  const root = path.resolve(projectRoot || path.dirname(pdf));
+export async function codeToPdf(build, filePath, line, col, runtime) {
+  const { pdf, root } = build;
   const artifact = await synctexArtifact(pdf);
   if (!artifact) return null;
-  const source = projectRoot ? await synctexInputName(pdf, filePath, root, artifact) : undefined;
+  const source = await synctexInputName(pdf, filePath, root, artifact);
   // The CLI can otherwise fall back to a different file with the same basename.
   if (source === null) return null;
   let input = source ?? path.resolve(root, filePath);
   if (input.startsWith('"') || /^[+-]?\d+:/.test(input)) input = '"' + input + '"';
-  return query(pdf, root, artifact, ['view', '-i', line + ':' + col + ':' + input, '-o', pdf], runtime, parseCodeHit);
+  return query(build, artifact, ['view', '-i', line + ':' + col + ':' + input, '-o', pdf], runtime, parseCodeHit);
 }
 
-export async function pdfToCode(pdfPath, page, x, y, runtime, projectRoot) {
-  const pdf = path.resolve(pdfPath);
-  const root = path.resolve(projectRoot || path.dirname(pdf));
+export async function pdfToCode(build, page, x, y, runtime) {
+  const { pdf, root } = build;
   const artifact = await synctexArtifact(pdf);
   if (!artifact) return null;
-  return query(pdf, root, artifact, ['edit', '-o', page + ':' + x + ':' + y + ':' + pdf], runtime, output => parsePdfHit(output, root));
+  return query(build, artifact, ['edit', '-o', page + ':' + x + ':' + y + ':' + pdf], runtime, output => parsePdfHit(output, root));
 }

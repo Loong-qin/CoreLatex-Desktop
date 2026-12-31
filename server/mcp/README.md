@@ -1,6 +1,12 @@
 # CoreLatex MCP
 
-本目录随桌面版一起分发 [CoreLatex-MCP](https://github.com/Loong-qin/CoreLatex-MCP) 0.5.0 的运行文件和许可证。独立安装器和[自动安装最新版提示词](https://github.com/Loong-qin/CoreLatex-MCP#让智能体自动安装最新版)由插件仓库维护。外部智能体只需安装 MCP，使用说明随握手和任务上下文返回，无需另装 Skill。
+本目录随桌面版一起分发 [CoreLatex-MCP](https://github.com/Loong-qin/CoreLatex-MCP) 0.6.0 的运行文件和许可证。独立安装器和[自动安装最新版提示词](https://github.com/Loong-qin/CoreLatex-MCP#让智能体自动安装最新版)由插件仓库维护。外部智能体可直接使用 MCP，使用说明随握手和任务上下文返回。
+
+在支持指令的外部客户端中输入 `/corelatex 试编译当前论文，检查第一页`。Codex、Cursor 和 Claude Code 的用户技能由插件安装器生成，已有连接可用 `-CommandOnly` 补装。入口和备选调用方式见 [Windows 使用说明](../../desktop/Windows.md#用-corelatex-发起任务)。
+
+`initialize` 和 `server/discover` 声明提示能力。`prompts/list` 提供 `corelatex`，`prompts/get` 接受可选的 `task`、`projectName`。生成技能和返回提示共用 `corelatexPromptText`。读取提示不访问项目，只有确认任务后才调用 `connect_task`。没有明确任务时先询问用户。
+
+新版 [MCP 服务发现](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)和[列表响应](https://modelcontextprotocol.io/specification/2026-07-28/schema)统一返回 `ttlMs` 和 `cacheScope`。安装器在独立连接中分别验证新旧协议、工具清单和提示，避免客户端能发现指令却无法加载工具。
 
 `tools/list` 提供 37 个工具，包含桌面智能体的文件、工作区、编译、环境、联网、记忆、技能和协作工具，以及原有任务管理与 `edit_draft`。`connect_task` 的 `intent` 仍为 `read` 或 `repair`。默认授权保持原范围，新增工具及扩展参数需要「完整工具」。以 `permissions.tools` 和桌面设置为准。项目文件只进入待审草稿，作者在「合并更改」逐条审阅。工作区操作、记忆和安装会直接生效。
 
@@ -9,5 +15,7 @@
 使用「修复 + 完整工具」时，`import_asset` 可导入本机 PDF、PNG、JPEG、GIF 和 WebP 插图。插件先确认项目权限，再校验指定文件与客户端提供的 SHA-256，最后在已认证的任务连接中分块传输。桌面端只接收项目相对路径和附件内容，不接收本机源路径。完整校验前不修改草稿。沿用每个附件 20 MiB、每次提案最多 20 个文件和原件与新件各 40 MiB 的附件限制。详情见[插图导入示例](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)。
 
 用户可在「MCP 插件」中开启自动跟随，或为单项目生成独立配置。自动安装的客户端按需读取当前 Windows 用户的跟随凭据。单项目令牌永远不会回退到自动跟随。
+
+对话被压缩后用 `get_task_context` 恢复当前任务。无参数请求返回任务目标、版本、权限、规则和暂存文件数。支持分页的连接可按 `contextPages` 中未读部分的 `nextCursor` 续读完整回答、风格、记忆和技能。游标仅用于当前任务与上下文版本，过期时重新读取首屏。详见[长对话后恢复上下文](https://github.com/Loong-qin/CoreLatex-MCP#长对话后恢复上下文)。
 
 更新时同步插件仓库中的 `corelatex-mcp.mjs` 与 `LICENSE`。插件入口同时导出 `tools`、`validateToolArguments` 和 `usesExtendedArguments`，供桌面端复用。两份源码位于同一父目录时，在插件仓库执行 `node --test` 会检查工具参数和副本一致性。在 Windows 的桌面仓库根目录执行 `node --test "server/test/desktop-mcp*.test.js"` 验证集成。设置 `CORELATEX_MCP_LIVE_PACKAGES=1` 可在临时数据目录中验证真实补包和自动复编，需已准备好开发用 TeX Live、Python 和 AppContainer 组件。

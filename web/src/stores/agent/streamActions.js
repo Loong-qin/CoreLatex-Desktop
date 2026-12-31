@@ -640,7 +640,7 @@ export const streamActions = {
     return this._requestCancellation(stream);
   },
 
-  async sendMessage(projectId, text, { currentFile, currentContent, manuscriptFocus, selection, attachments, reviewId } = {}) {
+  async sendMessage(projectId, text, { currentFile, currentContent, manuscriptFocus, selection, attachments, reviewId, recoverFrom } = {}) {
     const ui = uiFor(this);
     const msg = String(text ?? '').trim();
     const hasAtts = !!(attachments?.images?.length || attachments?.files?.length);
@@ -676,6 +676,7 @@ export const streamActions = {
       if (scopedChatId != null) body.chatId = scopedChatId;
       if (currentFile) body.currentFile = currentFile;
       if (reviewId != null) body.reviewId = reviewId;
+      if (recoverFrom != null) body.recoverFrom = recoverFrom;
       if (manuscriptFocus) body.manuscriptFocus = manuscriptFocus;
       if (currentContent != null) body.currentContent = truncateContext(currentContent, CONTEXT_MAX);
       if (selection && selection.text) body.selection = selection;

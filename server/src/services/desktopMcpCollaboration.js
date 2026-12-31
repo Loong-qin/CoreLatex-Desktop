@@ -11,7 +11,7 @@ import { renderWorkerReports } from './agent/collaborationReports.js';
 import { createRedactor } from './agent/runState.js';
 import { parseModelSettings, resolveModelConfig } from './agent/models.js';
 import { fileHash, readCovers } from './agent/fileState.js';
-import { manuscriptScopeError } from './agent/manuscriptScope.js';
+import { letterScopeError, manuscriptScopeError } from './agent/manuscriptScope.js';
 import {
   createEditorDraft, createParallelEditSession, mergeParallelEdits, validateEditorTool,
 } from './agent/parallelEdits.js';
@@ -19,9 +19,13 @@ import {
 // External clients can supply the work of their own editors without using
 // desktop model credits. Validate against the exact same frozen line ranges.
 function parallel(ctx, branches) {
+  const blocked = manuscriptScopeError('run_parallel_edits', { tasks: branches }, ctx);
+  if (blocked) return blocked;
   const revision = ctx.version;
   const session = createParallelEditSession({ tasks: branches, ctx, revision });
   for (const file of session.files) {
+    const letter = letterScopeError(file.draft);
+    if (letter) return letter;
     if (!readCovers(ctx, file.path, file.draft)) return { error: '请先完整读取当前待编辑文本：' + file.path };
   }
   if (!branches.some(t => t.edits)) return { planned: true, merged: false, tasks: session.tasks };
@@ -29,10 +33,9 @@ function parallel(ctx, branches) {
   const results = branches.map(({ id, edits }) => {
     const proposedChanges = createEditorDraft(session, id);
     for (const edit of edits) {
-      validateEditorTool({ session, taskId: id, changesetBuffer: proposedChanges, toolName: 'edit_file', input: edit });
+      const { after } = validateEditorTool({ session, taskId: id, changesetBuffer: proposedChanges, toolName: 'edit_file', input: edit });
       const entry = proposedChanges.find(f => f.path === edit.path);
-      const pos = entry.after.indexOf(edit.search);
-      entry.after = entry.after.slice(0, pos) + edit.replace + entry.after.slice(pos + edit.search.length);
+      entry.after = after;
       changedPaths.add(edit.path);
     }
     return { id, proposedChanges };
@@ -67,7 +70,10 @@ function createGraph(task, settings, grant) {
     },
   });
   const state = {
-    collaborationUserRequest: task.goal + task.answers.map(a => '\n' + a.question + '\n' + a.answer).join(''),
+    // Only the author's replies extend the goal. The external agent's
+    // questions are reference data, just as in a native CoreAgent run.
+    collaborationUserRequest: task.goal + task.answers.map(({ answer }) => '\n\n用户回答：' + answer).join(''),
+    questionAnswers: task.answers,
     get collaborationRevision() { return task.version; },
     get changedPaths() { return task.changesetBuffer.map(f => f.path); },
     goalVersion: task.answers.length, allToolCalls: [], activeSpecialists: new Set(),

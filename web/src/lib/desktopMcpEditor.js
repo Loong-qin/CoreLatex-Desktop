@@ -2,13 +2,7 @@ import { shallowReactive, watch } from 'vue';
 import { desktopFiles } from '#editor-files';
 import { api, sseGet } from '../api.js';
 import { isTextFilePath } from './fileKind.js';
-
-// CodeMirror offsets are UTF-16, zero-based and end-exclusive. Report line
-// and column like the editor status bar, starting at one.
-function position(doc, offset) {
-  const line = doc.lineAt(offset);
-  return { line: line.number, column: offset - line.from + 1 };
-}
+import { activeCodeView, documentPosition, primaryRange } from './editorSelection.js';
 
 function excerpt(doc, from, to, limit, center = from) {
   // A selection starts at its first character. For surrounding lines, keep
@@ -39,32 +33,28 @@ export function readMcpEditor(session, {
       !Number.isSafeInteger(maxChars) || maxChars < 1 || maxChars > 65536) return null;
 
   const { editor, context } = session;
-  const { runtime } = context;
-  const { view } = runtime;
+  const view = activeCodeView(editor, context.runtime);
   if (editor.projectId !== projectId || editor.myRole !== 'owner' || editor.editingLocked ||
-      editor.viewMode !== 'code' || editor.diffReview || editor.activeFile !== activeFile || !editor.openFiles.includes(activeFile) ||
-      !view || view.state.readOnly || runtime.projectId !== projectId || runtime.filePath !== activeFile) return null;
+      editor.viewMode !== 'code' || editor.diffReview?.filePath === activeFile || editor.activeFile !== activeFile ||
+      !editor.openFiles.includes(activeFile) || !view || view.state.readOnly) return null;
   const file = desktopFiles.get(projectId, activeFile);
   if (!file?.refs || file.missing) return null;
 
   const { doc, selection } = view.state;
-  const { from, to, head } = selection.main;
-  const cursor = position(doc, head);
+  const { head } = selection.main;
+  const cursor = documentPosition(doc, head);
   const result = {
     activeFile, cursor, documentLength: doc.length, unsaved: !!(file.dirty || file.saving),
     selectionCount: selection.ranges.filter(range => !range.empty).length,
-    selection: null, surrounding: null, visibleRange: visibleRange(view), pdfPage: context.getVisiblePdfPage?.() ?? null,
+    selection: primaryRange(view.state), surrounding: null, visibleRange: visibleRange(view), pdfPage: context.getVisiblePdfPage?.() ?? null,
   };
-  if (from < to) {
-    result.selection = { from, to, start: position(doc, from), end: position(doc, to) };
-    if (includeSelection) {
-      const { text, truncated } = excerpt(doc, from, to, maxChars);
-      Object.assign(result.selection, { text, truncated });
-      // X-File-Revision is the SHA-256 of the saved UTF-8 bytes. Never bind
-      // an edit to that revision unless the complete buffer still matches.
-      if (!truncated && !result.unsaved && doc.length <= 1024 * 1024 && /^[a-f0-9]{64}$/.test(file.revision) &&
-          file.text === doc.toString()) result.documentHash = file.revision;
-    }
+  if (result.selection && includeSelection) {
+    const { from, to } = result.selection;
+    const { text, truncated } = excerpt(doc, from, to, maxChars);
+    Object.assign(result.selection, { text, truncated });
+    // Never bind an edit to the saved revision unless the entire buffer matches.
+    if (!truncated && !result.unsaved && doc.length <= 1024 * 1024 && /^[a-f0-9]{64}$/.test(file.revision) &&
+        file.text === doc.toString()) result.documentHash = file.revision;
   }
   if (contextLines) {
     const start = doc.line(Math.max(1, cursor.line - contextLines)).from;

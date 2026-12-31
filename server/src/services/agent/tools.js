@@ -31,7 +31,7 @@ import { isSkillDisabled, readSkillFile, skillFileList } from './skills.js';
 import { filterMeaningfulChanges } from './changesets.js';
 import { buildTree, HttpError, isTextFile, isUtf8Text, opaqueEntryNotice, safeJoin, toPosix } from '../../util.js';
 import { fileState, stagedEntry, draftConflict, rememberRead, readCovers, advanceRead, fileHash, workspaceWriteTarget } from './fileState.js';
-import { EDIT_TOOLS } from './editTools.js';
+import { EDIT_TOOLS, replaceUniqueText } from './editTools.js';
 import { isWorkspaceDeletionPath } from './deletePolicy.js';
 import { fileReviewKind, isReviewAssetPath } from './fileReview.js';
 import { compileWorkspaceTex } from './workspaceCompile.js';
@@ -1262,19 +1262,16 @@ const TOOL_IMPLS = {
     const gate = assertFreshRead(ctx, rel, base);
     if (gate) return gate;
     if (input.baseHash && input.baseHash !== contentHash(base)) return { code: 'STALE_FIX', error: '修复建议的 baseHash 已过期，请重新读取当前草稿并核对问题' };
-    const count = base.split(search).length - 1;
-    if (count === 0) {
+    const { offset, ambiguous, after } = replaceUniqueText(base, search, replace);
+    if (offset < 0) {
       return { code: 'EDIT_SEARCH_NOT_FOUND', error: `在 ${rel} 中未找到 search 文本。文件开头片段供参考：\n${base.slice(0, 300)}` };
     }
-    if (count > 1) {
-      return { code: 'EDIT_SEARCH_AMBIGUOUS', error: `search 文本在 ${rel} 中出现 ${count} 次，请补充更多上下文使其唯一` };
+    if (ambiguous) {
+      return { code: 'EDIT_SEARCH_AMBIGUOUS', error: `search 文本在 ${rel} 中出现多次，请补充更多上下文使其唯一` };
     }
-    const offset = base.indexOf(search);
     if (ctx.fileReads?.has(`effective:${rel}`) && !readCovers(ctx, rel, base, { start: offset, end: offset + search.length })) {
       return { code: 'READ_SCOPE_REQUIRED', error: '目标片段不在本轮实际读取的范围内，请 read_file 读取该区域后再修改；全文哈希不代表已读全文' };
     }
-    // LaTeX display math ($$) and dollar-prefixed tokens are literal edits.
-    const after = base.replace(search, () => replace);
     if (ctx.presentation) ctx.presentation.edit = { before: search, after: replace, scope: '唯一匹配的替换片段' };
     if (isWorkspacePath(rel)) {
       const changed = writeDirect(ctx, abs, after);

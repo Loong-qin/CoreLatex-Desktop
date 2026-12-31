@@ -5,6 +5,7 @@ import { textChanges } from '../textEdits.js';
 import { flushProjectRooms } from '../../collab.js';
 import { isReservedName, isTextFile } from '../../util.js';
 import { stagedEntry } from './fileState.js';
+import { replaceUniqueText } from './editTools.js';
 
 const clone = value => structuredClone(value);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -247,14 +248,13 @@ export function validateEditorTool({ session, taskId, toolName, input, changeset
   let after;
   if (toolName === 'write_file') after = String(input.content ?? '');
   else {
-    const search = String(input.search ?? '');
-    if (current === null || !search || current.split(search).length !== 2) fail('proposal', 'edit_file 的 search 必须唯一匹配当前私有草稿。');
-    after = current.replace(search, String(input.replace ?? ''));
+    after = replaceUniqueText(current, String(input.search ?? ''), String(input.replace ?? '')).after;
+    if (after === undefined) fail('proposal', 'edit_file 的 search 必须唯一匹配当前私有草稿。');
   }
   const candidate = changesetBuffer.filter(item => item.path !== filePath);
   candidate.push({ path: filePath, before: file.draft, after, encoding: 'utf8' });
   validatedChanges({ session, taskId, changesetBuffer: candidate });
-  return true;
+  return { after };
 }
 
 /** Validate every result and every parent snapshot before returning one new

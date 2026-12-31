@@ -2,15 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
 import { getDb } from '../db.js';
-import { projectDir } from '../config.js';
+import { DESKTOP, projectDir } from '../config.js';
 import { requireProjectAccess } from '../access.js';
 import { asyncHandler, HttpError, safeJoin, toPosix, isReservedName } from '../util.js';
 import { compileSavedProject } from '../services/compile.js';
+import { prepareReviewCompilation } from '../services/agent/reviewCompilation.js';
 import { codeToPdf, pdfToCode } from '../services/synctex.js';
 import { synctexLineMap } from '../services/synctexMap.js';
 import { computeTexStats } from '../services/texStats.js';
 import { childPathBytes } from '../services/rawPaths.js';
-import { findBuild } from '../services/buildArtifacts.js';
+import { findBuild, isReviewJob, reviewArtifact } from '../services/buildArtifacts.js';
 
 import { resolveTexRuntime } from '../services/texRuntimes.js';
 
@@ -40,7 +41,10 @@ router.patch('/:id/compile/settings', asyncHandler(async (req, res) => {
 router.post('/:id/compile', asyncHandler(async (req, res) => {
   // 归档项目只读但允许重新编译
   const { project } = requireProjectAccess(req.user, req.params.id, { write: true, allowArchived: true });
-  const result = await compileSavedProject({ project, user: req.user, engine: req.body?.engine, texVersion: req.body?.texVersion });
+  const result = await compileSavedProject({
+    project, user: req.user, engine: req.body?.engine, texVersion: req.body?.texVersion,
+    prepareReview: DESKTOP ? () => prepareReviewCompilation(project.id, req.body?.reviewDrafts) : undefined,
+  });
   if (result.status === 'success' && req.body?.texVersion !== undefined && req.body?.persistSelection !== false) {
     getDb().prepare('UPDATE projects SET tex_version = ? WHERE id = ? AND tex_version = ? AND compile_engine = ?').run(result.texVersion, project.id, project.tex_version, project.compile_engine);
   }
@@ -64,6 +68,10 @@ router.get('/:id/compile/output', asyncHandler(async (req, res) => {
 
 router.get('/:id/log', asyncHandler(async (req, res) => {
   const { project } = requireProjectAccess(req.user, req.params.id);
+  if (isReviewJob(req.query.jobId)) {
+    res.set('Cache-Control', 'private, no-store');
+    return res.type('text/plain').sendFile(reviewArtifact(project, req.query.jobId, 'compile.log'));
+  }
   const db = getDb();
   let job;
   if (req.query.jobId !== undefined && req.query.jobId !== '') {
@@ -103,7 +111,7 @@ router.get('/:id/synctex/code', asyncHandler(async (req, res) => {
   }
   const build = findBuild(project, req.query.jobId);
   const abs = safeJoin(build.root, file);
-  const hit = await codeToPdf(build.pdf, abs, line, col, pdfRuntime(build), build.root);
+  const hit = await codeToPdf(build, abs, line, col, pdfRuntime(build));
   if (!hit) throw new HttpError(404, '无法定位到 PDF 位置');
   res.json(hit);
 }));
@@ -117,7 +125,7 @@ router.get('/:id/synctex/pdf', asyncHandler(async (req, res) => {
     throw new HttpError(400, '参数无效');
   }
   const build = findBuild(project, req.query.jobId);
-  const hit = await pdfToCode(build.pdf, page, x, y, pdfRuntime(build), build.root);
+  const hit = await pdfToCode(build, page, x, y, pdfRuntime(build));
   if (!hit) throw new HttpError(404, '无法定位到源码位置');
   const root = path.resolve(build.root);
   const resolved = path.resolve(hit.file);

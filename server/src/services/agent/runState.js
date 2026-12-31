@@ -1,5 +1,5 @@
 import { filterMeaningfulChanges } from './changesets.js';
-import { fileReviewKind } from './fileReview.js';
+import { createFileEvidence, currentReadPaths, fileEvidence } from './fileEvidence.js';
 import { checkCompilationFreshness, expireWorkspaceReads } from './tools.js';
 import { scanFileChanges } from './fileState.js';
 import { renderAffectingPaths } from './workflowGraph.js';
@@ -69,16 +69,13 @@ export function createRunState({
     runStartedAt,
     reviewStatusOnly,
     collaborationUserRequest: lastUserText,
+    questionAnswers: [],
     goalVersion: 0,
     collaborationRevision: 0,
     allToolCalls: [],
     steps: [],
     narrations: [],
-    readPaths: new Set(),
-    workspacePaths: new Set(),
-    workspaceDeletionPaths: new Set(),
-    workspaceCompiledPaths: new Map(),
-    workspaceBuildLog: null,
+    ...createFileEvidence(),
     changedPaths: [],
     renderChangedPaths: [],
     compileSucceeded: false,
@@ -168,28 +165,14 @@ export function createRunState({
     },
 
     currentReadPaths() {
-      return ctx.workspaceReadVersions?.size
-        ? new Set([...state.readPaths, ...ctx.workspaceReadVersions.keys()])
-        : state.readPaths;
+      return currentReadPaths(state, ctx);
     },
 
     evidence() {
-      const pendingDeletionPaths = [], pendingAssetPaths = [];
-      for (const file of ctx.changesetBuffer) {
-        if (file.before === file.after) continue;
-        const review = fileReviewKind(file);
-        if (review === 'delete') pendingDeletionPaths.push(file.path);
-        else if (review) pendingAssetPaths.push(file.path);
-      }
       return {
+        ...fileEvidence(state, ctx),
         changedPaths: state.changedPaths,
-        pendingDeletionPaths, pendingAssetPaths,
         renderChangedPaths: state.renderChangedPaths,
-        workspacePaths: state.workspacePaths,
-        workspaceDeletionPaths: state.workspaceDeletionPaths,
-        workspaceCompiledPaths: state.workspaceCompiledPaths,
-        workspaceBuildLog: state.workspaceBuildLog,
-        readPaths: state.currentReadPaths(),
         compileSucceeded: state.compileSucceeded,
         toolCallsTotal: state.toolCallsTotal,
         reviewStatusOnly: state.reviewStatusOnly,

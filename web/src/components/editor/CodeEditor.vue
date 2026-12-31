@@ -102,6 +102,7 @@ import { isTextFilePath } from '../../lib/fileKind.js';
 import { downloadProjectFile } from '../../lib/projectFileUrl.js';
 import { collaboration, commentTools, desktopFiles, pendingProjectEdits } from '#editor-files';
 import { useEditorRuntime } from '../../lib/editorRuntime.js';
+import { selectedSource } from '../../lib/editorSelection.js';
 import { useProjectContext } from '../../lib/projectContext.js';
 import { parseLatexOutline } from '../../lib/outline.js';
 import { clickedReviewHunk, getReviewDrafts, getReviewHunks, getReviewEditIndex, reviewEditing, reviewDraftText, setReviewSnapshot, syncReviewFocus } from '../../lib/editableReview.js';
@@ -359,19 +360,7 @@ function updateCursor(entry) {
 // 选中片段同步到 store：智能体面板据此把选中内容附加为请求对象
 function updateSelection(entry) {
   if (entry.path !== store.activeFile) return;
-  const { from, to } = entry.view.state.selection.main;
-  if (from === to) {
-    store.selection = null;
-    return;
-  }
-  store.selection = {
-    file: entry.path,
-    from,
-    to,
-    startLine: entry.view.state.doc.lineAt(from).number,
-    endLine: entry.view.state.doc.lineAt(to).number,
-    text: entry.view.state.sliceDoc(from, to),
-  };
+  store.selection = selectedSource(entry.view, entry.path);
 }
 
 function readOnlyExtension(ro) {
@@ -659,42 +648,24 @@ watch(() => store.pendingChangesets, async () => {
   } catch { /* 快照拉取失败：等下次触发 */ }
 }, { deep: true });
 
-// 等目标文件打开且内容就绪（HTTP 快照已载入即可审阅，无需等协同同步完成）
-function waitForEntry(dr, timeoutMs = 8000) {
-  const deadline = Date.now() + timeoutMs;
-  const path = dr.filePath;
-  return new Promise((resolve) => {
-    const tick = () => {
-      if (store.diffReview !== dr || !viewActive || !(projectContext?.active.value ?? true)) return resolve(null);
-      const entry = views.get(path);
-      const loaded = entry && !entry.destroyed &&
-        loadState.value !== 'loading' && loadState.value !== 'error';
-      if (entry && loaded && entry.path === store.activeFile) return resolve(entry);
-      if (Date.now() > deadline) return resolve(null);
-      setTimeout(tick, 60);
-    };
-    tick();
-  });
-}
-
-async function enterReviewFor(dr) {
+function enterReviewFor(dr) {
   if (!viewActive || !(projectContext?.active.value ?? true)) return;
   // 审阅在代码编辑器中进行：Visual 下编辑器未挂载，先回代码视图
   if (store.viewMode !== 'code') store.viewMode = 'code';
-  if (dr.filePath !== store.activeFile) store.openFile(dr.filePath);
-  else if (DESKTOP && dr.proposalId && (!isTextFile.value || loadState.value === 'error')) showActive(dr.filePath);
-  const entry = await waitForEntry(dr);
-  if (store.diffReview !== dr || !viewActive || !(projectContext?.active.value ?? true)) return;
-  if (!entry) {
-    store.closeDiffReview();
-    ui.error('该文件尚未就绪，无法进入审阅');
-    return;
-  }
+  if (dr.filePath !== store.activeFile) return store.openFile(dr.filePath);
+  const entry = views.get(dr.filePath);
+  if (entry) attachReview(entry, dr);
+  else if (loadState.value !== 'loading' || dr.missing) showActive(dr.filePath);
+}
+
+// Opening the review and opening the tab can finish in either order. Install
+// the reviewed document before exposing its line numbers to navigation.
+function attachReview(entry, dr) {
+  if (entry.review === dr && entry.diffing) return;
   for (const e of views.values()) {
     if (e !== entry && e.diffing) exitDiffReview(e);
   }
   if (store.diffReview !== dr) return;
-  if (entry.review === dr && entry.diffing) return;
   entry.review = dr;
   enterDiffReview(entry, dr);
 }
@@ -1037,6 +1008,7 @@ async function showActive(path) {
   if (!path || (!proposal && !isTextPath(path))) {
     isTextFile.value = false;
     loadState.value = path ? 'ready' : 'idle';
+    if (path && store.diffReview?.filePath === path) store.closeDiffReview();
     editorRuntime.register(null);
     return;
   }
@@ -1054,6 +1026,7 @@ async function showActive(path) {
       loadState.value = 'error';
       loadError.value = err?.message || '文件内容读取失败';
       loadErrorStatus.value = err?.status || 0;
+      if (store.diffReview?.filePath === path) store.closeDiffReview();
       if (!DESKTOP && loadErrorStatus.value === 422) {
         const { drafts, storageError } = collaboration.getFileRecoveryDrafts(projectId, path);
         showRecoveryDrafts(drafts, storageError);
@@ -1071,6 +1044,7 @@ async function showActive(path) {
   refreshRecovery(entry);
   connectionError.value = entry.session.connectionError || '';
   loadState.value = entry.offline ? 'connecting' : 'ready';
+  if (store.diffReview?.filePath === path) attachReview(entry, store.diffReview);
   editorRuntime.register(entry.view, { projectId, filePath: path });
   scheduleOutline(entry, true);
   updateCursor(entry);

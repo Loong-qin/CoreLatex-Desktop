@@ -1,3 +1,11 @@
+// Use the same key handling for the built-in composer and MCP answers.
+// Enter can end an IME composition without isComposing in some webviews.
+export function submitAgentInput(event, send) {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+  event.preventDefault();
+  if (!event.repeat) send();
+}
+
 // Run inputs belong to an existing assistant turn. Their display association
 // comes from durable metadata, never from user-authored text prefixes.
 export function isRunInput(message) {

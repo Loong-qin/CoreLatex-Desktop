@@ -5,35 +5,36 @@ import { desktopFiles } from '#editor-files';
 import { api } from '../../api.js';
 import { useEditorStore } from '../../stores/editor.js';
 import { useUiStore } from '../../stores/ui.js';
-import { requiresManualReview } from '../../lib/changesetUtils.js';
 import { useWorkspaceContext } from '../../lib/projectContext.js';
-import AgentQuestionCard from './AgentQuestionCard.vue';
+import { createDesktopMcpProject, mcpResultLabels, mcpTaskLabel } from '../../lib/desktopMcpProject.js';
+import DesktopMcpTasks from './DesktopMcpTasks.vue';
 
 const repository = 'https://github.com/Loong-qin/CoreLatex-MCP';
 const store = useEditorStore();
 const ui = useUiStore();
 const mcpWorkspace = useWorkspaceContext()?.mcp;
-const { projectId, projectVersion } = store;
-const endpoint = `/api/projects/${encodeURIComponent(projectId)}/desktop-mcp`;
-const controller = new AbortController();
-const options = { signal: controller.signal, cache: 'no-store' };
-const current = () => !controller.signal.aborted && store.isCurrentProject(projectId, projectVersion);
+const { projectId } = store;
+const sharedObserver = mcpWorkspace?.projects.get(projectId);
+const observer = sharedObserver ?? createDesktopMcpProject(store);
+const { endpoint, options, current, status, enabled, activities, waiting, busy, syncError,
+  updateStatus, refresh, beginAction, endAction } = observer;
 const visible = ref(false);
-const status = ref(null);
+const recentTasks = computed(() => status.value?.recentTasks || []);
+const hasTasks = computed(() => !!(activities.value.length || recentTasks.value.length));
+const showTasks = ref(false);
+const newResult = ref('');
+watch([visible, showTasks], ([open, tasks]) => {
+  if (open && tasks) newResult.value = '';
+});
 const scopes = [{ id: 'follow', name: '自动跟随' }, { id: 'project', name: '仅此项目' }];
 const scope = ref('follow');
 const follow = computed(() => scope.value === 'follow');
 const selected = computed(() => status.value?.[scope.value]);
-const enabled = computed(() => status.value?.follow?.enabled || status.value?.project.enabled);
 const connected = computed(() => status.value?.follow?.active || status.value?.project.active);
 const mode = ref('read');
 const extended = ref(false);
-const activities = computed(() => status.value?.activities || []);
-const waiting = computed(() => activities.value.some(task => task.prompt));
-const answers = ref({});
-const busy = ref('');
+const answers = ref(Object.create(null));
 const error = ref('');
-const syncError = ref('');
 const issued = ref(false);
 const canCopy = computed(() => issued.value && mode.value === selected.value?.mode && extended.value === selected.value?.extended);
 const manualCopy = ref(false);
@@ -47,24 +48,29 @@ watch(() => current() && !syncError.value && !['generate', 'revoke'].includes(bu
   onCleanup(() => readers.delete(store));
 }, { flush: 'sync' });
 function stateLabel(id) {
-  if (!status.value) return syncError.value ? '状态未知' : '正在读取…';
+  if (syncError.value) return '状态未知';
+  if (!status.value) return '正在读取…';
   const grant = status.value[id];
   if (!grant) return '当前版本不支持';
   if (!grant.enabled) return '未授权';
   return (grant.mode === 'repair' ? '修复' : '只读') + (grant.extended ? ' · 完整工具' : '') + (grant.active ? ' · 已连接' : ' · 已授权');
 }
 const summary = computed(() => [
-  ...activities.value.map(task => task.prompt ? 'MCP 等待回答' : task.summary),
+  ...activities.value.map(mcpTaskLabel),
   ...scopes.map(({ id, name }) => name + ' · ' + stateLabel(id)),
 ].join('\n'));
+const trigger = computed(() => {
+  if (syncError.value) return 'MCP · 连接异常';
+  if (waiting.value) return 'MCP · 待回答';
+  if (activities.value.length > 1) return `MCP · ${activities.value.length} 个任务`;
+  const label = activities.value.length ? mcpTaskLabel(activities.value[0]) : newResult.value;
+  return label ? 'MCP · ' + label : 'MCP 插件';
+});
 
 // The private configuration belongs only to this opening of the dialog.
 // Keep it out of the project store, cached status and rendered markup.
 let config = '';
 let opening = 0;
-let request = 0;
-let timer;
-let reviewedRevision;
 let deactivated = false;
 
 function hideManualCopy() {
@@ -97,92 +103,54 @@ watch([mode, extended], () => {
     error.value = '';
   }
 }, { flush: 'sync' });
-function open() {
+async function open() {
+  const session = opening;
   selectPermissions();
+  showTasks.value = hasTasks.value;
   visible.value = true;
   error.value = '';
-  void refresh();
+  await refresh();
+  // A question can arrive between the last poll and the opening read.
+  // Respect an explicit view or permission change while the read was pending.
+  if (visible.value && session === opening && !busy.value && !issued.value) showTasks.value = hasTasks.value;
 }
-function readGrant({ enabled, mode, active, extended = false }) {
-  if (typeof enabled !== 'boolean' || typeof active !== 'boolean' || typeof extended !== 'boolean' ||
-      (enabled && !['read', 'repair'].includes(mode))) throw new Error('无法确认 MCP 授权状态。');
-  return { enabled, mode: enabled ? mode : null, active, extended: enabled && extended };
+function switchView(tasks) {
+  if (busy.value || tasks === showTasks.value) return;
+  ++opening;
+  hideManualCopy();
+  error.value = '';
+  showTasks.value = tasks;
 }
-function updateStatus(result) {
-  const { revision, follow, activities = [] } = result;
-  if (!Number.isSafeInteger(revision) || !Array.isArray(activities)) throw new Error('无法确认 MCP 授权状态。');
-  const lockedProjects = follow?.lockedProjects ?? [];
-  if (!Array.isArray(lockedProjects) || lockedProjects.some(name => typeof name !== 'string')) {
-    throw new Error('无法确认 MCP 任务锁定的项目。');
-  }
-  const previous = selected.value;
-  status.value = {
-    revision, activities,
-    project: readGrant(result),
-    follow: follow ? { ...readGrant(follow), lockedProjects } : null,
-  };
+watch(status, (next, last) => {
+  if (!next) return;
   // A desktop service predating automatic switching only understands the
   // per-project endpoint. Never send it a follow request as a fallback.
-  if (!follow) scope.value = 'project';
+  if (!next.follow) scope.value = 'project';
+  const previous = last?.[scope.value];
   if (selected.value.mode !== previous?.mode || selected.value.enabled !== previous?.enabled ||
       selected.value.extended !== previous?.extended) {
     clearConfig();
     selectPermissions();
   }
-  if (waiting.value) mcpWorkspace?.awaitingAnswer?.add(projectId);
-  else mcpWorkspace?.awaitingAnswer?.delete(projectId);
   for (const id of Object.keys(answers.value)) {
-    if (!activities.some(task => task.prompt?.questionId === id)) delete answers.value[id];
+    if (!next.activities.some(task => task.prompt?.questionId === id)) delete answers.value[id];
   }
-  syncError.value = '';
-}
-function schedule() {
-  clearTimeout(timer);
-  if (current() && (enabled.value || syncError.value || reviewedRevision !== status.value?.revision)) {
-    timer = setTimeout(refresh, syncError.value ? 5000 : 2500);
+  const latest = next.recentTasks[0];
+  if (!latest || (visible.value && showTasks.value)) newResult.value = '';
+  else if (last && !last.recentTasks.some(task => task.taskId === latest.taskId)) {
+    newResult.value = mcpResultLabels[latest.state] || '已结束';
   }
+}, { flush: 'sync', immediate: true });
+if (!sharedObserver) {
+  onMounted(refresh);
+  onBeforeUnmount(observer.dispose);
 }
-async function refresh() {
-  if (busy.value || !current()) return;
-  clearTimeout(timer);
-  const seq = ++request;
-  try {
-    const result = await api.get(endpoint, options);
-    if (!current() || seq !== request) return;
-    updateStatus(result);
-    if (reviewedRevision === undefined && !enabled.value && result.revision === 0) reviewedRevision = 0;
-    if (reviewedRevision !== result.revision) {
-      // A busy review or a superseded list read returns false. Retry on the
-      // next poll instead of losing a notification or overwriting local work.
-      if (!await store.loadPendingChangesets() || !current() || seq !== request) return;
-      // A package-only repair can publish a new project PDF without creating
-      // a proposal. Read the completed build, never start a second compile.
-      if (result.revision > 0) void store.loadPublishedPdf({ refresh: true });
-      reviewedRevision = result.revision;
-      if (store.pendingChangesets.some(requiresManualReview)) store.lastSubmittedProposalSeq++;
-    }
-  } catch (e) {
-    if (current() && seq === request) syncError.value = e.message || '读取 MCP 状态失败。';
-  } finally {
-    if (seq === request) schedule();
-  }
-}
-onMounted(refresh);
-mcpWorkspace?.onFollowChange(refresh);
-// Keep observing background tasks. In particular, a task started in A can
-// publish a proposal there while B is selected. A cached disabled tab must
-// also re-read a follow grant created elsewhere when it is brought back.
 onDeactivated(() => { deactivated = true; close(); });
 onActivated(() => {
   if (deactivated) void refresh();
   deactivated = false;
 });
-onBeforeUnmount(() => {
-  controller.abort();
-  mcpWorkspace?.awaitingAnswer?.delete(projectId);
-  clearTimeout(timer);
-  close();
-});
+onBeforeUnmount(close);
 
 async function authorize(revoke = false) {
   if (busy.value || !visible.value || !current() || !selected.value || (!revoke && (store.readOnly || syncError.value))) return;
@@ -190,9 +158,7 @@ async function authorize(revoke = false) {
   const automatic = follow.value;
   const target = automatic ? endpoint + '?scope=follow' : endpoint;
   let updatingFollow = false;
-  ++request;
-  clearTimeout(timer);
-  busy.value = revoke ? 'revoke' : 'generate';
+  beginAction(revoke ? 'revoke' : 'generate');
   error.value = '';
   try {
     if (!revoke) {
@@ -223,44 +189,68 @@ async function authorize(revoke = false) {
     if (current() && session === opening) error.value = e.message || '更新 MCP 授权失败。';
   } finally {
     if (updatingFollow) mcpWorkspace?.notifyFollowChange();
-    busy.value = '';
-    // Read back after ambiguous failures. Never retry a key rotation.
-    if (current()) void refresh();
+    endAction();
   }
 }
 
-async function answerTask(task, answer) {
-  if (busy.value || !visible.value || !current() || store.readOnly || !answer?.trim()) return;
+async function actOnTask(task, action, answer) {
+  if (busy.value || !visible.value || !showTasks.value || !current() || store.readOnly || syncError.value) return;
+  const { taskId, prompt } = task;
+  const active = activities.value.find(item => item.taskId === taskId);
+  const cancel = action === 'cancel';
+  if (cancel && active?.canCancel !== true) return;
+  if (!cancel && (!prompt || prompt.questionId !== active?.prompt?.questionId || !answer?.trim())) return;
   const session = opening;
-  const { taskId, prompt: { questionId } } = task;
-  ++request;
-  clearTimeout(timer);
-  busy.value = 'answer';
+  const body = cancel ? { taskId } : { taskId, questionId: prompt.questionId, answer: answer.trim() };
+  beginAction(action);
   error.value = '';
   try {
-    await api.post(endpoint + '/answer', { taskId, questionId, answer: answer.trim() }, options);
-    delete answers.value[questionId];
-    if (current() && session === opening) ui.toast('已回答 MCP 提问');
+    const result = await api.post(endpoint + (cancel ? '/cancel' : '/answer'), body, options);
+    if (result?.ok !== true) throw new Error('未收到操作确认，请核对最新任务状态。');
+    if (prompt) delete answers.value[prompt.questionId];
+    if (current() && session === opening) ui.toast(cancel ? '已停止 MCP 任务' : '已回答 MCP 提问');
   } catch (e) {
-    if (current() && session === opening) error.value = e.message || '未能提交回答。';
+    if (current() && session === opening) error.value = e.message || (cancel ? '未能停止任务。' : '未能提交回答。');
   } finally {
-    busy.value = '';
-    if (current()) void refresh();
+    endAction();
   }
 }
 
-async function copy(isConfig) {
+function review(filePath) {
+  if (!current() || !visible.value || store.editingLocked || store.reviewBusy) return;
+  close();
+  store.requestProposalReview(filePath);
+}
+
+function navigate(filePath) {
+  if (!current() || !visible.value || store.reviewBusy) return;
+  close();
+  store.viewMode = 'code';
+  store.openFile(filePath);
+}
+
+const commandExample = computed(() => {
+  const grant = selected.value?.enabled ? selected.value : { mode: mode.value, extended: extended.value };
+  if (grant.mode === 'read') return '/corelatex 检查当前论文的编译错误和引用，只给出诊断。';
+  if (grant.extended) return '/corelatex 只润色当前选区，保留公式和引用，编译后提交审阅。';
+  return '/corelatex 修复当前论文的编译错误，保留原有内容，验证后提交审阅。';
+});
+
+async function copy(kind) {
   const session = opening;
-  if (!visible.value || (isConfig && !config)) return;
+  const [text, label] = {
+    config: [config, 'MCP 配置'], repository: [repository, '仓库地址'], command: [commandExample.value, '指令示例'],
+  }[kind];
+  if (!visible.value || !text || (kind === 'config' && !canCopy.value)) return;
   error.value = '';
   try {
-    await navigator.clipboard.writeText(isConfig ? config : repository);
-    if (session === opening) ui.toast(isConfig ? '已复制 MCP 配置' : '已复制仓库地址');
+    await navigator.clipboard.writeText(text);
+    if (session === opening) ui.toast('已复制' + label);
   } catch {
     if (session !== opening) return;
-    if (!isConfig) {
+    if (kind !== 'config') {
       if (help.value) help.value.open = true;
-      error.value = '请选中仓库地址后手动复制。';
+      error.value = '请选中' + label + '后手动复制。';
       return;
     }
     if (!canCopy.value) return;
@@ -279,8 +269,8 @@ async function copy(isConfig) {
   <button class="mcp-trigger" type="button" aria-haspopup="dialog" :aria-expanded="visible"
     :class="{ enabled, waiting }" :title="summary" @click="open">
     <el-icon aria-hidden="true"><Connection /></el-icon>
-    <span aria-live="polite">{{ waiting ? 'MCP · 待回答' : activities.length ? 'MCP · ' + activities[0].summary : 'MCP 插件' }}</span>
-    <i v-if="enabled" class="connection-dot" :class="{ connected }" aria-hidden="true"></i>
+    <span aria-live="polite">{{ trigger }}</span>
+    <i v-if="enabled" class="connection-dot" :class="{ connected: connected && !syncError }" aria-hidden="true"></i>
   </button>
   <el-dialog v-model="visible" class="mcp-dialog" width="min(550px, calc(100vw - 32px))"
     append-to-body align-center destroy-on-close :close-on-click-modal="false" @close="close">
@@ -293,23 +283,23 @@ async function copy(isConfig) {
         </div>
       </div>
     </template>
-    <section class="mcp-body" aria-label="本机智能体访问权限" :aria-busy="!!busy">
-      <section v-for="task in activities" :key="task.taskId" class="mcp-task" aria-label="MCP 任务">
-        <p v-if="task.summary" role="status">{{ task.summary }}</p>
-        <form v-if="task.prompt" @submit.prevent="answerTask(task, answers[task.prompt.questionId])">
-          <AgentQuestionCard :question="task.prompt" :disabled="!!busy || store.readOnly" @answer="answerTask(task, $event)" />
-          <div class="line">
-            <textarea v-model="answers[task.prompt.questionId]" rows="2" aria-label="回答 MCP 提问"
-              placeholder="输入你的回答…" maxlength="8000" :disabled="!!busy || store.readOnly" />
-            <el-button native-type="submit" type="primary" :disabled="!!busy || store.readOnly || !answers[task.prompt.questionId]?.trim()">回答</el-button>
-          </div>
-        </form>
-      </section>
+    <section class="mcp-body" aria-label="本机智能体任务和访问权限" :aria-busy="!!busy">
+      <div v-if="hasTasks || showTasks" class="mcp-views" role="group" aria-label="MCP 面板">
+        <button type="button" :disabled="!!busy" :aria-pressed="showTasks" @click="switchView(true)">
+          任务<template v-if="waiting"> · 待回答</template><template v-else-if="activities.length"> · {{ activities.length }}</template>
+        </button>
+        <button type="button" :disabled="!!busy" :aria-pressed="!showTasks" @click="switchView(false)">授权与接入</button>
+      </div>
+      <div v-if="syncError" class="line" role="alert">{{ syncError }}<el-button size="small" :disabled="!!busy" @click="refresh">重试</el-button></div>
+      <p v-if="showTasks && error" role="alert">{{ error }}</p>
+      <DesktopMcpTasks v-if="showTasks" v-model:answers="answers" :activities="activities" :recent-tasks="recentTasks"
+        :disabled="!!busy || !!syncError || store.readOnly" @action="actOnTask" @review="review" @navigate="navigate" />
       <div v-if="status?.follow?.lockedProjects.length" class="target locked" role="status">
         <el-icon aria-hidden="true"><Lock /></el-icon>
         <span>跟随任务已锁定</span>
         <strong>{{ status.follow.lockedProjects.join('、') }}</strong>
       </div>
+      <template v-if="!showTasks">
       <fieldset :disabled="!!busy || !status">
         <legend>授权范围</legend>
         <div class="choices">
@@ -347,20 +337,26 @@ async function copy(isConfig) {
         <template v-if="(extended && mode === 'repair') || (selected?.extended && selected.mode === 'repair')">修复可直接修改工作区和记忆、安装依赖，脚本受系统设置限制。</template>内置协作会消耗已配置模型的额度。
       </p>
       <p v-if="mode === 'repair' || selected?.mode === 'repair'" class="review">
-        在「合并更改」中逐条审阅，只写入你保留的修改。使用同一年份 TeX Live 的项目共享宏包。
+        保留前可点击「编译」查看待审稿。在「合并更改」中逐条审阅，只有保留的修改才会写入项目。使用同一年份 TeX Live 的项目共享宏包。
       </p>
       <p class="privacy">重启后授权仍有效。智能体可能向模型服务发送项目文件、风格、记忆和 PDF 预览。</p>
       <div class="setup">
         <details ref="help">
-          <summary><el-icon aria-hidden="true"><ArrowRight /></el-icon>官方插件与接入说明</summary>
+          <summary><el-icon aria-hidden="true"><ArrowRight /></el-icon>接入说明与 /corelatex 指令</summary>
           <code>{{ repository }}</code>
           <template v-if="follow">
             <p>可让智能体按仓库 README 自动安装，无需复制配置。</p>
             <p>新任务默认使用当前项目，也可按名称指定其他已打开的项目。任务完成或放弃后解除锁定。</p>
           </template>
           <p v-else>生成配置后，粘贴到可信客户端的 MCP 设置中。两种授权可分别重置或撤销。</p>
+          <p>在外部智能体输入 /corelatex 并附上任务。Codex 命令行可用 $corelatex。已配置 MCP 的用户可按仓库 README 单独补装指令。</p>
+          <p>也可选择 MCP 提示 corelatex，或直接说“用 CoreLatex”并说明任务。</p>
+          <div class="command-example">
+            <code>{{ commandExample }}</code>
+            <el-button size="small" text :icon="CopyDocument" @click="copy('command')">复制示例</el-button>
+          </div>
         </details>
-        <el-button size="small" text :icon="CopyDocument" title="复制官方插件仓库地址" @click="copy(false)">复制地址</el-button>
+        <el-button size="small" text :icon="CopyDocument" title="复制官方插件仓库地址" @click="copy('repository')">复制地址</el-button>
       </div>
       <div v-if="canCopy" class="issued">
         <strong role="status">{{ follow ? '已开启自动跟随。自动安装的客户端无需复制配置。' : '已生成配置，请粘贴到可信客户端的 MCP 设置中。' }}</strong>
@@ -368,10 +364,12 @@ async function copy(isConfig) {
         <textarea v-if="manualCopy" ref="field" aria-label="MCP 配置" rows="3" readonly autocomplete="off" spellcheck="false" />
       </div>
       <p v-else-if="!follow && !store.readOnly && !selected?.enabled">配置含私密凭据，仅生成时可复制。</p>
-      <div v-if="syncError" class="line" role="alert">{{ syncError }}<el-button size="small" :disabled="!!busy" @click="refresh">重试</el-button></div>
       <p v-if="error" role="alert">{{ error }}</p>
+      </template>
     </section>
     <template #footer>
+      <el-button v-if="showTasks" @click="close">关闭</el-button>
+      <template v-else>
       <p v-if="selected?.enabled" class="warning">
         <el-icon aria-hidden="true"><Warning /></el-icon>
         <span>{{ canCopy || store.readOnly ? '撤销' : '重置或撤销' }}会断开连接，旧配置立即失效，未提交的草稿将丢失。<template v-if="follow && !canCopy && !store.readOnly">自动安装的客户端重置后可重连。</template></span>
@@ -380,10 +378,11 @@ async function copy(isConfig) {
         <el-button v-if="selected?.enabled" class="revoke" type="danger" text :loading="busy === 'revoke'"
           :disabled="!!busy" @click="authorize(true)">{{ follow ? '撤销自动跟随' : '撤销授权' }}</el-button>
         <el-button @click="close">关闭</el-button>
-        <el-button v-if="canCopy" :type="follow ? 'default' : 'primary'" :icon="CopyDocument" @click="copy(true)">复制 MCP 配置</el-button>
+        <el-button v-if="canCopy" :type="follow ? 'default' : 'primary'" :icon="CopyDocument" @click="copy('config')">复制 MCP 配置</el-button>
         <el-button v-else-if="!store.readOnly" type="primary" :disabled="!!busy || !selected || !!syncError"
           :loading="busy === 'generate'" @click="authorize()">{{ selected?.enabled ? '重置配置' : follow ? '开启自动跟随' : '授权并生成配置' }}</el-button>
       </div>
+      </template>
     </template>
   </el-dialog>
 </template>
@@ -425,10 +424,9 @@ async function copy(isConfig) {
 .locked { color: var(--accent); background: var(--accent-soft); border-radius: 8px; padding: 7px 10px; overflow-wrap: anywhere; }
 .locked .el-icon, .warning .el-icon { flex: none; align-self: flex-start; margin-top: 3px; }
 .line .el-button { flex: none; }
-.mcp-task { display: grid; gap: 6px; overflow-wrap: anywhere; }
-.mcp-task p { color: var(--fg); }
-.mcp-task .question-card { margin-inline: 0; }
-.mcp-task textarea { flex: 1; min-width: 0; padding: 6px 8px; font: inherit; resize: vertical; }
+.mcp-views { display: flex; gap: 4px; border-radius: 9px; padding: 3px; background: var(--bg3); }
+.mcp-views button { flex: 1; min-height: 30px; border: 0; border-radius: 7px; background: transparent; color: var(--fg-dim); font: inherit; }
+.mcp-views button[aria-pressed=true] { color: var(--accent); background: var(--surface-raised, var(--bg2)); box-shadow: var(--glass-highlight); font-weight: 600; }
 p { color: var(--fg-dim); margin: 0; }
 fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
 legend { font-weight: 600; padding: 0; }
@@ -452,7 +450,9 @@ label input { margin: 0; accent-color: var(--accent); flex: none; }
 .privacy { font-size: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
 .setup { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 .setup details { grid-area: 1 / 1 / 2 / -1; }
-.setup .el-button { grid-area: 1 / 2; color: var(--accent); }
+.setup > .el-button { grid-area: 1 / 2; color: var(--accent); }
+.command-example { display: flex; align-items: center; gap: 8px; background: var(--accent-soft); border-radius: 6px; margin-top: 8px; padding: 8px; }
+.command-example code { flex: 1; margin: 0; line-height: 1.6; }
 summary { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: calc(100% - 95px); min-height: 24px; cursor: pointer; list-style: none; font-weight: 550; }
 summary:hover, details[open] summary { color: var(--accent); }
 summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

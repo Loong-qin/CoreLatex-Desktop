@@ -14,7 +14,7 @@ import { createCompileLease, startCompileLease, finishCompileLease } from './mai
 
 import { resolveTexRuntime } from './texRuntimes.js';
 import { assertRuntimeReady } from './runtimeEnvironment.js';
-import { publishBuild, pruneBuilds } from './buildArtifacts.js';
+import { publishBuild, pruneBuilds, reviewRoot, saveReviewBuild } from './buildArtifacts.js';
 import { createSnapshot } from './versions.js';
 import { captureCompilationInputs, compilationInputBoundary, readCompilationRecorder, bibliographyEnvironment } from './compileInputs.js';
 
@@ -44,12 +44,12 @@ function enqueueCompile({ project, user, kind, signal }, work) {
   return waitForQueue(next, signal);
 }
 
-// Both the editor and external clients publish the saved project. Keep the
-// compile lease until its automatic version snapshot has finished.
-export function compileSavedProject({ project, user, engine, texVersion, beforeCompile }) {
-  return compileProject({ project, user, engine, texVersion, beforeCompile,
+// Keep the compile lease until the saved project has been versioned. Isolated
+// editor previews never become project versions or published jobs.
+export function compileSavedProject({ project, user, engine, texVersion, beforeCompile, prepareReview }) {
+  return compileProject({ project, user, engine, texVersion, beforeCompile, prepareReview,
     afterCompile: async completed => {
-      if (completed.status !== 'success') return;
+      if (completed.reviewPreview || completed.status !== 'success') return;
       try {
         await createSnapshot({ project, user, message: '自动快照（编译）', skipIfUnchanged: true });
       } catch (err) {
@@ -59,16 +59,28 @@ export function compileSavedProject({ project, user, engine, texVersion, beforeC
   });
 }
 
-export function compileProject({ project, user, engine, texVersion, snapshotPdf = false, signal, beforeCompile, afterCompile } = {}) {
+export function compileProject({ project, user, engine, texVersion, snapshotPdf = false, signal, beforeCompile, afterCompile, prepareReview } = {}) {
   return enqueueCompile({ project, user, kind: 'compile', signal }, async () => {
     beforeCompile?.();
-    let result = await doCompile({ project, user, engine, texVersion, signal, captureInputs: snapshotPdf });
-    if (snapshotPdf && result.status === 'success') {
-      const base = path.basename(project.main_file || 'main.tex').replace(/\.tex$/i, '');
-      result = snapshotCompilePdf(result, path.join(projectDir(project.id), WORK_DIRECTORY, base + '.pdf'));
+    const { result, log, preview, runtime } = await executeCompile({ project, user, engine, texVersion, signal, captureInputs: snapshotPdf, prepareReview });
+    let output;
+    if (preview) {
+      // SyncTeX reads the archived result with a separate, read-only identity.
+      // Grant it before saving, as the first inherited ACL changes file ctimes.
+      if (desktop && result.ok) {
+        const dir = reviewRoot(project);
+        fs.mkdirSync(dir, { recursive: true });
+        await prepareDesktopTexAccess(runtime, result.engine, dir, undefined, signal);
+      }
+      preview.assertCurrent();
+      const { jobId, synctexAvailable } = saveReviewBuild(project, result, log);
+      output = { ...compileResult(project, result, jobId, synctexAvailable), reviewPreview: true };
+    } else {
+      output = publishCompile(project, user, result, log);
     }
-    if (afterCompile) await afterCompile(result);
-    return result;
+    if (snapshotPdf && output.status === 'success') output = snapshotCompilePdf(output, result.pdfPath);
+    if (afterCompile) await afterCompile(output);
+    return output;
   });
 }
 
@@ -112,7 +124,8 @@ function copyPreviewTree(src, dest, publicOnly) {
 export function previewCompileProject({ project, user, engine, texVersion, staged = [], snapshotPdf = false, signal, afterCompile, fromMainDirectory = false, publicOnly = false, beforeCompile } = {}) {
   return enqueueCompile({ project, user, kind: 'preview', signal }, async () => {
     beforeCompile?.();
-    const result = await doPreviewCompile({ project, user, engine, texVersion, staged, signal, captureInputs: snapshotPdf, fromMainDirectory, publicOnly });
+    const { result } = await executeCompile({ project, user, engine, texVersion, signal, captureInputs: snapshotPdf,
+      preview: { staged, fromMainDirectory, publicOnly } });
     const output = snapshotPdf && result.ok ? snapshotCompilePdf(result, result.pdfPath) : result;
     if (afterCompile) await afterCompile(output);
     return output;
@@ -141,15 +154,7 @@ async function startInputCapture(buildDir, base, signal, runtime, engine, cwd) {
     startedAt: await compilationInputBoundary(buildDir, { signal }) };
 }
 
-async function doPreviewCompile({ project, user, engine, texVersion, staged, signal, captureInputs, fromMainDirectory, publicOnly }) {
-  signal?.throwIfAborted();
-  if (engine !== undefined && engine !== null && engine !== '' && !ENGINES.has(engine)) {
-    throw new HttpError(400, '不支持的编译引擎');
-  }
-  assertCompileQuota(user);
-  const runtime = resolveTexRuntime(texVersion || project.tex_version || 'system');
-  flushProjectRooms(project.id);
-  const dir = projectDir(project.id);
+function preparePreview(dir, signal, { staged, publicOnly }) {
   const shadow = path.join(dir, '.preview');
   const copyFromScratch = () => {
     signal?.throwIfAborted();
@@ -181,14 +186,55 @@ async function doPreviewCompile({ project, user, engine, texVersion, staged, sig
     fs.writeFileSync(target, Buffer.from(item.after ?? '', item.encoding === 'base64' ? 'base64' : 'utf8'));
   }
 
+  return { compileRoot: shadow, stagedPaths: staged.map(item => item.path) };
+}
+
+// 只有正式编译复用上次的辅助文件，预览目录每次都重新创建。
+function prepareSavedBuild(buildDir, base, eng, runtime, mainFile) {
+  if (desktop) {
+    const stamp = path.join(buildDir, '.compiler');
+    const signature = JSON.stringify([eng, runtime.version, runtime.detectedVersion, mainFile, runtime.revision]);
+    if (!fs.existsSync(stamp) || fs.readFileSync(stamp, 'utf8') !== signature) {
+      for (const ext of ['.aux','.toc','.bbl','.blg','.out','.lof','.lot','.bcf','.run.xml','.nav','.snm','.vrb','.fls']) {
+        fs.rmSync(path.join(buildDir, base + ext), { force: true });
+      }
+      fs.rmSync(stamp, { force: true });
+      fs.writeFileSync(stamp, signature, { flag: 'wx' });
+    }
+  }
+  // Only clear generated bibliography files. A hand-supplied .bbl in the
+  // source tree must remain available and must not be shadowed by a prior job.
+  for (const ext of ['.bbl', '.blg']) fs.rmSync(path.join(buildDir, base + ext), { force: true });
+}
+
+async function executeCompile({ project, user, engine, texVersion, signal, captureInputs, preview, prepareReview }) {
+  signal?.throwIfAborted();
+  if (engine !== undefined && engine !== null && engine !== '' && !ENGINES.has(engine)) {
+    throw new HttpError(400, '不支持的编译引擎');
+  }
+  assertCompileQuota(user);
+  const runtime = resolveTexRuntime(texVersion || project.tex_version || 'system');
+  try {
+    flushProjectRooms(project.id, { strict: true });
+  } catch (error) {
+    console.error(`[compile] 保存协作内容失败 (project ${project.id}): ${error.message}`);
+    throw new HttpError(409, '协作内容尚未保存，请稍后重新编译');
+  }
+
+  // Resolve editor reviews after the queue and flush, immediately before copying.
+  if (prepareReview) preview = prepareReview();
+  const dir = projectDir(project.id);
+  const { compileRoot, stagedPaths } = preview ? preparePreview(dir, signal, preview) : { compileRoot: dir };
+  const eng = engine || (ENGINES.has(project.compile_engine) ? project.compile_engine : 'pdflatex');
   const mainFile = project.main_file || 'main.tex';
   const base = path.basename(mainFile).replace(/\.tex$/i, '');
   // A workspace document can refer to files alongside its entry point.
-  const texDir = fromMainDirectory ? path.dirname(path.join(shadow, mainFile)) : shadow;
-  const texFile = fromMainDirectory ? './' + path.basename(mainFile) : mainFile;
-  const buildDir = path.join(texDir, '.build');
+  const texDir = preview?.fromMainDirectory ? path.dirname(path.join(compileRoot, mainFile)) : compileRoot;
+  const texFile = preview?.fromMainDirectory ? './' + path.basename(mainFile) : mainFile;
+  const outputDirectory = preview ? '.build' : WORK_DIRECTORY;
+  const buildDir = path.join(texDir, outputDirectory);
   fs.mkdirSync(buildDir, { recursive: true });
-  const eng = engine || (ENGINES.has(project.compile_engine) ? project.compile_engine : 'pdflatex');
+  if (!preview) prepareSavedBuild(buildDir, base, eng, runtime, mainFile);
   for (const ext of ['.pdf', '.log', '.synctex.gz', '.synctex']) {
     try { fs.rmSync(path.join(buildDir, base + ext), { force: true }); } catch {}
   }
@@ -200,12 +246,13 @@ async function doPreviewCompile({ project, user, engine, texVersion, staged, sig
   let log = '';
   let spawnError = null;
   let compileEvidence;
+
   let durationMs = 0;
   // Cancellation throws from runTex/runBibtex. Settle time once on every exit;
   // cancellation still propagates and never becomes a successful compilation.
   try {
     for (let pass = 1; pass <= MAX_PASSES; pass++) {
-      const run = await runTex(eng, texFile, texDir, signal, runtime, '.build', inputCapture);
+      const run = await runTex(eng, texFile, texDir, signal, runtime, outputDirectory, inputCapture);
       if (run.spawnError) spawnError = run.spawnError;
       if (run.compileEvidence) compileEvidence = run.compileEvidence;
       log = latexPassLog(readLog(buildDir, base), run);
@@ -228,125 +275,40 @@ async function doPreviewCompile({ project, user, engine, texVersion, staged, sig
     recordCompileSeconds(user.id, durationMs / 1000);
   }
 
-  const { errors, warnings } = parseLatexLog(log, shadow);
+  const { errors, warnings } = parseLatexLog(log, compileRoot);
   if (spawnError && !errors.length) {
     errors.push({ file: '', line: 0, message: `编译失败: ${spawnError}` });
   }
+  if (desktop && spawnError && !log.includes(spawnError)) log += '\n' + spawnError;
   const pdfPath = path.join(buildDir, base + '.pdf');
   const ok = fs.existsSync(pdfPath) && errors.length === 0;
   const inputManifest = inputCapture && ok ? await captureCompilationInputs({ ...inputCapture,
-    compileRoot: shadow, sourceRoot: dir, buildDir, stagedPaths: staged.map(item => item.path), signal, engine: eng,
-    bibtexRan, unrecordedInputs: !inputCapture.startedAt,
-    bibliographyLogPath: path.join(buildDir, base + '.blg'), runtime }) : undefined;
-  return { ok, pdfPath, buildDir, base, engine: eng, texVersion: runtime.version, durationMs, errors, warnings, compileEvidence, inputManifest };
-}
-
-async function doCompile({ project, user, engine, texVersion, signal, captureInputs }) {
-  signal?.throwIfAborted();
-  if (engine !== undefined && engine !== null && engine !== '' && !ENGINES.has(engine)) {
-    throw new HttpError(400, '不支持的编译引擎');
-  }
-  assertCompileQuota(user);
-  const runtime = resolveTexRuntime(texVersion || project.tex_version || 'system');
-  try {
-    flushProjectRooms(project.id, { strict: true });
-  } catch (error) {
-    console.error(`[compile] 保存协作内容失败 (project ${project.id}): ${error.message}`);
-    throw new HttpError(409, '协作内容尚未保存，请稍后重新编译');
-  }
-
-  const dir = projectDir(project.id);
-  const buildDir = path.join(dir, WORK_DIRECTORY);
-  fs.mkdirSync(buildDir, { recursive: true });
-  const eng = engine || (ENGINES.has(project.compile_engine) ? project.compile_engine : 'pdflatex');
-  const mainFile = project.main_file || 'main.tex';
-  const base = path.basename(mainFile).replace(/\.tex$/i, '');
-
-  // 清理旧产物，避免读到上一次的结果
-  if (desktop) {
-    const stamp = path.join(buildDir, '.compiler');
-    const signature = JSON.stringify([eng, runtime.version, runtime.detectedVersion, mainFile, runtime.revision]);
-    if (!fs.existsSync(stamp) || fs.readFileSync(stamp, 'utf8') !== signature) {
-      for (const ext of ['.aux','.toc','.bbl','.blg','.out','.lof','.lot','.bcf','.run.xml','.nav','.snm','.vrb','.fls']) {
-        fs.rmSync(path.join(buildDir, base + ext), { force: true });
-      }
-      fs.rmSync(stamp, { force: true });
-      fs.writeFileSync(stamp, signature, { flag: 'wx' });
-    }
-  }
-  // Only clear generated bibliography files. A hand-supplied .bbl in the
-  // source tree must remain available and must not be shadowed by a prior job.
-  for (const ext of ['.bbl', '.blg']) fs.rmSync(path.join(buildDir, base + ext), { force: true });
-  for (const ext of ['.pdf', '.log', '.synctex.gz', '.synctex']) {
-    try { fs.rmSync(path.join(buildDir, base + ext), { force: true }); } catch {}
-  }
-
-  const hasBib = await prepareBuildInputs(dir, buildDir, signal);
-  const inputCapture = captureInputs ? await startInputCapture(buildDir, base, signal, runtime, eng, dir) : null;
-  const startedAt = Date.now();
-  let bibtexRan = false;
-  let log = '';
-  let spawnError = null;
-  let compileEvidence;
-
-  let durationMs = 0;
-  // Cancellation throws from runTex/runBibtex. Settle time once on every exit;
-  // cancellation still propagates and never becomes a successful compilation.
-  try {
-    for (let pass = 1; pass <= MAX_PASSES; pass++) {
-      const run = await runTex(eng, mainFile, dir, signal, runtime, WORK_DIRECTORY, inputCapture);
-      if (run.spawnError) spawnError = run.spawnError;
-      if (run.compileEvidence) compileEvidence = run.compileEvidence;
-      log = latexPassLog(readLog(buildDir, base), run);
-      if (spawnError) break;
-      if (pass >= MAX_PASSES) break;
-      const needRerun = /Rerun to get|Rerun LaTeX/i.test(log);
-      const citationUndef = /Citation[^\n]*undefined|undefined citations/i.test(log);
-      if (!bibtexRan && needsBibtex(buildDir, base, dir, citationUndef && hasBib)) {
-        bibtexRan = true;
-        spawnError = await runBibtex(base, buildDir, dir, signal, runtime);
-        if (spawnError) break;
-        continue;
-      }
-      if (needRerun || (citationUndef && hasBib) || bibtexRan) continue;
-      break;
-    }
-
-  } finally {
-    durationMs = Date.now() - startedAt;
-    recordCompileSeconds(user.id, durationMs / 1000);
-  }
-
-  const { errors, warnings } = parseLatexLog(log, dir);
-  if (spawnError && !errors.length) {
-    errors.push({ file: '', line: 0, message: `编译失败: ${spawnError}` });
-  }
-  const pdfPath = path.join(buildDir, base + '.pdf');
-  const pdfExists = fs.existsSync(pdfPath);
-  const synctexAvailable = fs.existsSync(path.join(buildDir, base + '.synctex.gz'))
-    || fs.existsSync(path.join(buildDir, base + '.synctex'));
-  let status = pdfExists && errors.length === 0 ? 'success' : 'failed';
-  const inputManifest = inputCapture && status === 'success' ? await captureCompilationInputs({ ...inputCapture,
-    compileRoot: dir, buildDir, signal, engine: eng, bibtexRan,
+    compileRoot, sourceRoot: dir, stagedPaths, buildDir, signal, engine: eng, bibtexRan,
     unrecordedInputs: !inputCapture.startedAt,
     bibliographyLogPath: path.join(buildDir, base + '.blg'), runtime }) : undefined;
+  const result = { ok, pdfPath, buildDir, base, engine: eng, texVersion: runtime.version, durationMs, errors, warnings, compileEvidence, inputManifest };
+  return { result, log, preview, runtime };
+}
 
+function publishCompile(project, user, result, log) {
+  const { ok, pdfPath, engine, texVersion, durationMs, errors } = result;
+  const dir = projectDir(project.id);
+  let synctexAvailable = false;
+  let status = ok ? 'success' : 'failed';
   const db = getDb();
   const info = db
     .prepare('INSERT INTO compile_jobs (project_id, user_id, engine, status, duration_ms, tex_version, log_path) VALUES (?,?,?,?,?,?,NULL)')
-    .run(project.id, user.id, eng, 'failed', durationMs, runtime.version);
+    .run(project.id, user.id, engine, 'failed', durationMs, texVersion);
   const jobId = Number(info.lastInsertRowid);
-  let logPath = null;
   try {
     const rel = `.build/compile-${jobId}.log`;
-    fs.writeFileSync(path.join(dir, rel), log + (desktop && spawnError && !log.includes(spawnError) ? '\n' + spawnError : ''));
-    logPath = rel;
-    db.prepare('UPDATE compile_jobs SET log_path = ? WHERE id = ?').run(logPath, jobId);
+    fs.writeFileSync(path.join(dir, rel), log);
+    db.prepare('UPDATE compile_jobs SET log_path = ? WHERE id = ?').run(rel, jobId);
   } catch {}
 
   if (status === 'success') {
     try {
-      publishBuild(dir, jobId, pdfPath);
+      synctexAvailable = publishBuild(dir, jobId, pdfPath);
     } catch (error) {
       console.error(`[compile] 无法发布构建产物 (job ${jobId}): ${error.message}`);
       errors.push({ file: '', line: 0, message: '保存 PDF 和 SyncTeX 构建产物失败，请重新编译' });
@@ -358,10 +320,15 @@ async function doCompile({ project, user, engine, texVersion, signal, captureInp
     }
   }
 
+  return compileResult(project, result, jobId, synctexAvailable, status);
+}
+
+function compileResult(project, result, jobId, synctexAvailable, status = result.ok ? 'success' : 'failed') {
+  const { engine, texVersion, compileEvidence, inputManifest, durationMs, errors, warnings } = result;
   return {
     jobId,
-    engine: eng,
-    texVersion: runtime.version,
+    engine,
+    texVersion,
     compileEvidence,
     inputManifest,
     status,

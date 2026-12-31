@@ -16,7 +16,7 @@ import { checkExternalGrowth, MAX_BYTES, readSource, sourceTarget } from '../ext
 import {
   applyReviewEdits, assertEditableSnapshot, assertReviewSnapshot, matchesReviewSnapshot, pendingTextReviews, planReviewHunk,
   prepareReviewForAi, readReviewCurrent, rebuildRemainingReview, recordAiReviewChange, settleAppliedReviews,
-  signReviewSnapshot, synchronizeReviewState, verifyReviewSnapshot, writeReviewState,
+  reviewRow, signReviewSnapshot, synchronizeReviewState, verifyReviewSnapshot, writeReviewState,
 } from './reviewState.js';
 
 /**
@@ -323,6 +323,22 @@ function checkReviewGrowth(db, projectId, writes) {
   assertStorageQuota(owner, growth);
 }
 
+// Rolling text reviews use '' for both an absent baseline and an empty file.
+// Only reverting the entire creation should restore absence (including for
+// TeX's file-existence checks). A kept empty edit is still a real file.
+function revertedText(projectId, filePath, snapshot, remaining = snapshot.base) {
+  if (remaining === '' && snapshot.base === '' && pendingTextReviews(projectId, filePath)[0]?.before_content === null)
+    return null;
+  return remaining;
+}
+
+function recordTextDecision(projectId, filePath, action, base, current) {
+  if (current === null || base === current)
+    settleAppliedReviews(projectId, filePath, action === 'accept' ? 'accepted' : 'reverted');
+  else writeReviewState(projectId, filePath, base, current);
+  return synchronizeReviewState(projectId, filePath, current);
+}
+
 export function resolveReviewHunk(projectId, filePath, request) {
   if (request.proposalId !== undefined) return resolveMcpHunk(projectId, filePath, request);
   const snapshot = getReviewSnapshot(projectId, filePath);
@@ -332,14 +348,14 @@ export function resolveReviewHunk(projectId, filePath, request) {
   const next = planReviewHunk(snapshot, request, observed);
   if (!next) return { ...snapshot, resolved: false, changesets: listChangesets(projectId, 'pending') };
   const db = getDb();
-  const writes = next.current === snapshot.current ? [] : [{
-    row: { file_path: filePath, content_encoding: 'utf8' }, content: next.current,
+  const content = request.action === 'revert' ? revertedText(projectId, filePath, snapshot, next.current) : next.current;
+  const writes = content === snapshot.current ? [] : [{
+    row: { file_path: filePath, content_encoding: 'utf8' }, content,
     expectedCurrent: snapshot.current,
   }];
   let result;
   commitFileBatch(db, { project_id: projectId }, writes, () => {
-    writeReviewState(projectId, filePath, next.base, next.current);
-    result = synchronizeReviewState(projectId, filePath, next.current);
+    result = recordTextDecision(projectId, filePath, request.action, next.base, content);
   });
   // Return the authoritative pending list from this same synchronous decision.
   // A successful hunk review must not require a second request to clear its UI.
@@ -440,10 +456,8 @@ function planTextReview(db, projectId, dir, input, action, reconcile, hasEdits) 
     const nextCurrent = applyReviewEdits(withReviewProof(projectId, filePath, snapshot), input);
     return { filePath, snapshot, stale, nextCurrent };
   }
-  const rows = pendingTextReviews(projectId, filePath);
-  const removeCreation = action === 'revert' && snapshot.pending && snapshot.base === '' && rows[0]?.before_content === null;
   return { filePath, snapshot, stale, nextCurrent: !snapshot.pending ? (snapshot.deleted ? null : snapshot.current)
-    : action === 'revert' ? (removeCreation ? null : snapshot.base) : snapshot.current };
+    : action === 'revert' ? revertedText(projectId, filePath, snapshot) : snapshot.current };
 }
 
 // Proposals and file reviews identify one exact row, in contrast to the
@@ -567,13 +581,10 @@ export function resolveReviewFiles(projectId, request = {}) {
       return;
     }
     if (action === 'accept' && writes.length) verifyKeptReviews(db, dir, plans, decisions);
-    for (const plan of plans) {
-      if (plan.snapshot.pending) {
-        writeReviewState(projectId, plan.filePath, action === 'accept' ? plan.nextCurrent : plan.snapshot.base, plan.nextCurrent ?? '');
-        settleAppliedReviews(projectId, plan.filePath, status);
-      }
-      results.push({ filePath: plan.filePath,
-        ...synchronizeReviewState(projectId, plan.filePath, plan.nextCurrent), resolved: plan.snapshot.pending });
+    for (const { filePath, snapshot, nextCurrent } of plans) {
+      const base = action === 'accept' ? nextCurrent : snapshot.base;
+      const result = snapshot.pending ? recordTextDecision(projectId, filePath, action, base, nextCurrent) : snapshot;
+      results.push({ filePath, ...result, resolved: snapshot.pending });
     }
     settleReviewDecisions(db, decisions, status);
     for (const { cs, row, kind } of decisions) {
@@ -703,6 +714,38 @@ function checkedAsset(db, cs, row) {
     throw new HttpError(409, '文件已变化或同名文件已存在，请保留当前文件并重新提交提案');
   if (!row.applied) assertNoAppliedReview(db, cs.project_id, row.file_path);
   return { bytes, hash: fileReviewHash(cs, row) };
+}
+
+// The compiler sees the same merged text and checked file snapshots as review.
+// It never calls the write/settlement paths, including for locally edited hunks.
+export function reviewCompileFile(projectId, { id, filePath }, draft) {
+  const db = getDb();
+  const { cs, row } = pendingReviewRow(db, projectId, id, filePath);
+  const dir = projectDir(projectId);
+  const file = { path: filePath, encoding: row.content_encoding };
+  if (rowReviewKind(row)) {
+    if (draft) throw conflictError([filePath]);
+    (isDeletion(row) ? checkedDeletion : checkedAsset)(db, cs, row);
+    return { ...file, after: row.after_content };
+  }
+  if (row.applied) {
+    // A rolling review is already on disk. Only a signed local edit needs
+    // overlaying. Reading it must not advance or settle the rolling baseline.
+    const state = reviewRow(projectId, filePath);
+    if (!state || draft?.proposalId != null || state.head_content !== currentContent(dir, filePath))
+      throw conflictError([filePath]);
+    const snapshot = withReviewProof(projectId, filePath, {
+      pending: true, base: state.base_content, current: state.head_content, revision: state.revision,
+    });
+    return { ...file, after: applyReviewEdits(snapshot, draft) };
+  }
+  const proposal = planProposal(dir, row, cs);
+  if (proposal.overlap) throw conflictError([filePath]);
+  if (!draft) return { ...file, after: proposal.content };
+  if (!cs.manual_only || draft.proposalId !== id) throw conflictError([filePath]);
+  const after = applyReviewEdits(pendingMcpSnapshot(db, cs, proposal), draft);
+  checkMcpText(after);
+  return { ...file, after };
 }
 
 // Single and batch approvals share the exact same preview, target and byte

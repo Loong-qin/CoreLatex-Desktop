@@ -3,6 +3,7 @@ import { EditorSelection, EditorState } from '@codemirror/state';
 import { effectScope, nextTick, ref, shallowRef } from 'vue';
 import { desktopFiles } from '../src/lib/desktopFiles.js';
 import { readMcpEditor, useDesktopMcpEditor } from '../src/lib/desktopMcpEditor.js';
+import { activeCodeView, selectedSource } from '../src/lib/editorSelection.js';
 
 vi.mock('../src/lib/platform.js', () => ({ DESKTOP: true }));
 vi.mock('#editor-files', () => import('../src/lib/desktopFiles.js'));
@@ -80,6 +81,20 @@ it('reports a reversed primary selection, exact UTF-16 coordinates and the saved
     surrounding: { startLine: 1, endLine: 3, text, truncated: false },
     visibleRange: { startLine: 2, endLine: 3 },
   });
+});
+
+it('uses the same live selection as CoreAgent while a different tab is under review', () => {
+  const { read, editor, runtime } = open('甲😀\n乙丙丁', { anchor: 6, head: 1 });
+  editor.diffReview = { filePath: 'other.tex', current: 'private draft' };
+  const selected = selectedSource(activeCodeView(editor, runtime), editor.activeFile);
+  expect(selected.text).toBe('😀\n乙丙');
+  const result = read();
+  expect(result.selection).toMatchObject({ from: selected.from, to: selected.to, text: selected.text,
+    start: { line: selected.startLine }, end: { line: selected.endLine } });
+  expect(result.documentHash).toBe(revision);
+  expect(JSON.stringify(result)).not.toContain('private draft');
+  editor.diffReview.filePath = request.activeFile;
+  expect(read()).toBeNull();
 });
 
 it('reports no selection for a cursor, ignoring stale selection badges and other inputs', () => {

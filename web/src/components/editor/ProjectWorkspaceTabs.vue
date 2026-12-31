@@ -67,7 +67,9 @@ function onKey(event, project) {
           </span>
           <ProjectNotificationBadge :pending-review-count="project.pendingReviewCount" :unread-completion="!isActive(project) && !!project.unreadCompletion" />
         </a>
-        <button type="button" class="workspace-tab-close" :tabindex="isActive(project) ? 0 : -1" :aria-label="`关闭工作区：${project.name}（后台任务继续运行）`" title="关闭工作区，后台任务继续运行；停止任务请到 CoreAgent 面板" @click.stop="emit('close', project)"><el-icon aria-hidden="true"><Close /></el-icon></button>
+        <button type="button" class="workspace-tab-close" :tabindex="isActive(project) ? 0 : -1" :aria-label="`关闭工作区：${project.name}（后台任务继续运行）`"
+          :title="project.mcpActive ? '关闭工作区后，后台任务继续运行。可在 MCP 插件中查看或停止任务。' : '关闭工作区后，后台任务继续运行。可在 CoreAgent 面板停止任务。'"
+          @click.stop="emit('close', project)"><el-icon aria-hidden="true"><Close /></el-icon></button>
       </div>
     </div>
   </nav>

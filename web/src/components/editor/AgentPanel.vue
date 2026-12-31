@@ -9,6 +9,7 @@ import { useUiStore } from '../../stores/ui.js';
 import { useAuthStore } from '../../stores/auth.js';
 import { composerDrafts, composerDraftScope } from '../../lib/agentComposerDrafts.js';
 import { useEditorRuntime } from '../../lib/editorRuntime.js';
+import { activeCodeView, selectedSource } from '../../lib/editorSelection.js';
 import { useProjectContext } from '../../lib/projectContext.js';
 import { DESKTOP } from '../../lib/platform.js';
 import {
@@ -23,7 +24,7 @@ import AgentPanelHeader from './AgentPanelHeader.vue';
 import AgentSessionBar from './AgentSessionBar.vue';
 import AgentMemoryDrawer from './AgentMemoryDrawer.vue';
 import AgentStageStrip from './AgentStageStrip.vue';
-import { isRunInput, orderRunInputs, unansweredMessage } from '../../lib/agentRunInputs.js';
+import { isRunInput, orderRunInputs, submitAgentInput, unansweredMessage } from '../../lib/agentRunInputs.js';
 import AgentQuestionCard from './AgentQuestionCard.vue';
 import { workflowForSteps } from '../../lib/agentWorkflow.js';
 import { createEditorNavigator } from '../../lib/editorNavigation.js';
@@ -522,7 +523,11 @@ async function sendRecoveryPrompt(text) {
   const clean = String(text || '').trim();
   if (!targetProject || !clean || agent.streaming || agent.resetting || agent.compacting || store.readOnly) return;
   const sameEditor = editorRuntime.filePath === store.activeFile && editorRuntime.projectId === targetProject;
+  // Only the server can restore the original task. The visible row of a
+  // selection action contains a short caption and may be followed by answers.
+  const original = orderedMessages.value.findLast(m => m.role === 'user' && !m.inputKind);
   await agent.sendMessage(targetProject, clean, {
+    recoverFrom: Number.isSafeInteger(original?.id) ? original.id : undefined,
     currentFile: store.activeFile,
     currentContent: editorRuntime.view && !sameEditor ? undefined : truncateContext(editorRuntime.getDocText(), 12000),
     manuscriptFocus: sameEditor ? editorManuscriptFocus(editorRuntime.view, null) : null,
@@ -567,29 +572,6 @@ function basename(p) {
   return String(p || '').split('/').pop();
 }
 
-function onKey(e) {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    send();
-  }
-}
-
-// 编辑器实时选区（发送时刻的唯一事实来源；store.selection 仅驱动提示条展示）
-function liveSelection() {
-  const v = editorRuntime.view;
-  if (!v || !store.activeFile || editorRuntime.filePath !== store.activeFile || editorRuntime.projectId !== store.projectId) return null;
-  const { from, to } = v.state.selection.main;
-  if (from === to) return null;
-  return {
-    file: store.activeFile,
-    from,
-    to,
-    startLine: v.state.doc.lineAt(from).number,
-    endLine: v.state.doc.lineAt(to).number,
-    text: v.state.sliceDoc(from, to),
-  };
-}
-
 async function send() {
   const text = draft.value.trim();
   const atts = attachments.value;
@@ -604,15 +586,15 @@ async function send() {
   }
   const targetProject = store.projectId;
   const ticket = composerDrafts.begin(composerKey.value, composer.value);
-  const sel = attachSelection.value ? liveSelection() : null;
+  const view = activeCodeView(store, editorRuntime);
+  const sel = attachSelection.value ? selectedSource(view, store.activeFile) : null;
   // 选中内容：消息里只留一行引用，完整原文经 selection 字段单独传给后端注入模型上下文
   const message = annotateMessageWithSelection(text, sel);
   attachSelection.value = false;
-  const sameEditor = editorRuntime.filePath === store.activeFile && editorRuntime.projectId === targetProject;
   const payload = {
     currentFile: store.activeFile,
-    currentContent: editorRuntime.view && !sameEditor ? undefined : truncateContext(editorRuntime.getDocText(), 12000),
-    manuscriptFocus: sameEditor ? editorManuscriptFocus(editorRuntime.view, sel) : null,
+    currentContent: view ? truncateContext(view.state.doc.toString(), 12000) : undefined,
+    manuscriptFocus: editorManuscriptFocus(view, sel),
     selection: selectionPayload(sel),
   };
   if (atts.length) {
@@ -865,7 +847,7 @@ async function send() {
             :disabled="agent.resetting || agent.cancelling"
             :placeholder="agent.pendingQuestion ? '输入你的回答…' : agent.streaming ? '补充要求或调整方向…' : '描述问题，或一起完善这篇文档…'"
             aria-label="发送给 CoreAgent 的消息"
-            @keydown="onKey"
+            @keydown="submitAgentInput($event, send)"
             @paste="onPaste"
           />
           <div class="composer-actions">

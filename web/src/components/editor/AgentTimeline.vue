@@ -11,6 +11,7 @@ import {
 import { renderMarkdownToHtml } from '../../lib/markdown2html.js';
 import { formatDuration, toolIcon } from '../../lib/agentUtils.js';
 import AgentThinkingBlock from './AgentThinkingBlock.vue';
+import AgentAnswer from './AgentAnswer.vue';
 import AgentToolResult from './AgentToolResult.vue';
 import AgentWorkerPopover from './AgentWorkerPopover.vue';
 import { groupAgentProcessRows } from '../../lib/agentWorkerRuns.js';
@@ -45,10 +46,6 @@ const props = defineProps({
   thinkingReadings: { type: Map, default: () => new Map() },
 });
 const emit = defineEmits(['navigate']);
-const copiedAnswer = ref(false);
-let copyTimer = null;
-onBeforeUnmount(() => clearTimeout(copyTimer));
-
 const processStats = computed(() => {
   let tools = 0;
   let workers = 0;
@@ -61,28 +58,6 @@ const processStats = computed(() => {
   if (workers) parts.push(`${workers} 个子智能体`);
   return parts.join(' · ');
 });
-
-async function copyAnswer(event) {
-  const container = event?.currentTarget?.closest?.('.tl-answer-wrap')?.querySelector?.('.tl-answer .md-chat');
-  const text = (props.answerText || container?.innerText || container?.textContent || '').trim();
-  if (!text) return;
-  try {
-    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
-    else {
-      const el = document.createElement('textarea');
-      el.value = text;
-      el.style.position = 'fixed';
-      el.style.opacity = '0';
-      document.body.appendChild(el);
-      el.select();
-      document.execCommand('copy');
-      el.remove();
-    }
-    copiedAnswer.value = true;
-    clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => { copiedAnswer.value = false; }, 1800);
-  } catch { /* 剪贴板不可用时静默 */ }
-}
 
 const legacyPlaceholders = new Set([
   '正在检查请求与项目上下文，关键判断和执行计划会显示在这里。',
@@ -280,24 +255,7 @@ function toggle(row, index) {
     </AgentWorkerPopover>
 
     <!-- 最终回答：始终可见 -->
-    <div v-if="answerHtml || live && !compact" class="tl-answer-wrap">
-      <div class="tl-answer">
-        <!-- eslint-disable-next-line vue/no-v-html -->
-        <div class="md-chat" :class="{ 'is-streaming': live }" v-html="answerHtml"></div>
-      </div>
-      <div v-if="!live && answerHtml && !compact" class="tl-answer-actions">
-        <button
-          type="button"
-          class="tl-copy-btn"
-          :class="{ copied: copiedAnswer }"
-          :title="copiedAnswer ? '已复制到剪贴板' : '复制本条回答'"
-          :aria-label="copiedAnswer ? '已复制' : '复制回答'"
-          @click="copyAnswer"
-        >
-          {{ copiedAnswer ? '已复制' : '复制' }}
-        </button>
-      </div>
-    </div>
+    <AgentAnswer v-if="answerHtml || live && !compact" :html="answerHtml" :text="answerText" :live="live" :compact="compact" />
   </div>
 </template>
 
@@ -414,37 +372,6 @@ function toggle(row, index) {
   margin: 2px 0 4px 17px;
   min-width: 0;
 }
-.tl-answer-wrap {
-  min-width: 0;
-}
-.tl-answer {
-  font-size: 13px;
-  line-height: 1.55;
-  min-width: 0;
-}
-.tl-answer-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 4px;
-  opacity: 0;
-  transition: opacity var(--motion-hover) var(--ease-standard);
-}
-.tl-answer-wrap:hover .tl-answer-actions,
-.tl-answer-wrap:focus-within .tl-answer-actions,
-.tl-answer-actions:has(.copied) {
-  opacity: 1;
-}
-.tl-copy-btn {
-  padding: 2px 7px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--bg2);
-  color: var(--fg-dim);
-  font-size: 10.5px;
-  cursor: pointer;
-}
-.tl-copy-btn:hover { background: var(--bg-hover); color: var(--fg); }
-.tl-copy-btn.copied { border-color: var(--success); color: var(--success); background: color-mix(in srgb, var(--success) 8%, transparent); }
 .tl-spin {
   flex: none;
   display: inline-block;

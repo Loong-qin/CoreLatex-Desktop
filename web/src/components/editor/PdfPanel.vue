@@ -95,6 +95,7 @@ const issuesCollapsed = ref(false);
 const highlight = ref(null);
 const loadedPdfStamp = ref(-1);
 const loadedPdfJobId = ref(null);
+let loadedReviewPreview = false;
 const blankPage = ref(0); // 自检发现渲染为空白的页码（0 = 无）
 const blankDismissed = ref(0); // 用户已忽略提示的页码
 
@@ -134,7 +135,8 @@ const buildSummary = computed(() => {
   const status = { running: '编译中', success: '编译成功', failed: '编译失败' }[build.status] || '编译设置';
   const projectVersion = desktopTex?.runtimeFor(texVersion.value)?.version || texVersion.value;
   const changed = id !== engine.value || item.version !== projectVersion;
-  return `${changed && !running.value ? '上次' : ''}${status} · ${engineNames[id] || id} · ${versionLabel(item)}`;
+  const source = build.reviewPreview && !running.value ? '待审稿' : '';
+  return `${changed && !running.value ? '上次' : ''}${source}${status} · ${engineNames[id] || id} · ${versionLabel(item)}`;
 });
 const hasPdf = computed(() => !!pdfDoc.value);
 watch(() => store.compile.status, status => {
@@ -467,6 +469,7 @@ async function loadDocument() {
     pdfDoc.value = candidate;
     loadedPdfStamp.value = stamp;
     loadedPdfJobId.value = jobId;
+    loadedReviewPreview = !!store.compile.pdfReviewPreview;
     candidate = null;
     destroyDocument(previous);
     totalPages.value = pdfDoc.value.numPages;
@@ -589,7 +592,7 @@ async function downloadPdf() {
   if (!store.compile.pdfUrl) return;
   try {
     const res = await api.raw(store.compile.pdfUrl);
-    saveBlob(await res.blob(), `${store.project?.name || 'output'}.pdf`);
+    saveBlob(await res.blob(), `${store.project?.name || 'output'}${store.compile.pdfReviewPreview ? '-待审稿' : ''}.pdf`);
   } catch (e) {
     ui.error(e.message || '下载 PDF 失败');
   }
@@ -698,6 +701,7 @@ async function onDblClick(e, n) {
     const r = await api.get(`/api/projects/${projectId}/synctex/pdf?${q}`, { signal: controller.signal });
     if (current() && r.file && r.line) {
       const target = { file: r.file, line: r.line };
+      if (loadedReviewPreview) target.reviewPreview = true;
       if (Number.isInteger(r.column) && r.column > 0) target.column = r.column;
       emit('jump-to-code', target);
     }
@@ -719,7 +723,8 @@ function issueLabel(item) {
 function jumpToCode(item) {
   const location = issueLocation(item);
   if (!item.file || location === null) return;
-  emit('jump-to-code', { file: item.file, line: location?.line ?? item.line, column: location?.column });
+  emit('jump-to-code', { file: item.file, line: location?.line ?? item.line, column: location?.column,
+    ...(store.compile.reviewPreview && { reviewPreview: true }) });
 }
 
 // ---------- 程序化滚动 ----------
@@ -950,7 +955,7 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
         <router-link v-if="DESKTOP && store.compile.status === 'failed'" :to="runtimeSettings(texVersion)">运行环境</router-link>
       </div>
       <div v-show="!issuesCollapsed" class="issues-body">
-        <div v-if="store.compile.status === 'failed' && store.compile.pdfUrl" class="previous-pdf">当前预览保留上次成功编译的 PDF。</div>
+        <div v-if="store.compile.status === 'failed' && store.compile.pdfUrl" class="previous-pdf">当前预览保留上次成功编译的{{ store.compile.pdfReviewPreview ? '待审稿' : '' }} PDF。</div>
         <div
           v-for="(it, i) in issues"
           :key="i"

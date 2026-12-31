@@ -50,13 +50,21 @@ const sessionProjects = computed(() => workspaces.sessions.map((s) => ({
 })));
 const openedProjects = computed(() => workspaces.sessions.map((s) => {
   const connectedRun = s.agent.streaming && !s.agent.connectionLost && !s.agent.reconnecting;
-  const awaitingAnswer = (connectedRun && !!s.agent.pendingQuestion) || !!mcp?.awaitingAnswer.has(s.publicId);
+  const observer = mcp?.projects.get(s.publicId);
+  const mcpOffline = !!observer?.syncError.value && observer.enabled.value;
+  const mcpActive = !mcpOffline && !!observer?.activities.value.length;
+  const mcpQuestion = !mcpOffline && !!observer?.waiting.value;
+  const agentQuestion = connectedRun && !!s.agent.pendingQuestion;
+  const awaitingAnswer = agentQuestion || mcpQuestion;
+  const running = connectedRun && mcpActive ? 'AI 和 MCP 执行中' : connectedRun ? 'AI 执行中'
+    : mcpActive ? 'MCP 执行中' : s.editor.compile.status === 'running' ? '编译中' : '';
   return {
     publicId: s.publicId, name: projectName(s),
-    busyLabel: connectedRun && !awaitingAnswer ? 'AI 执行中' : s.editor.compile.status === 'running' ? '编译中' : '',
-    statusLabel: awaitingAnswer ? '等待回答' : s.agent.reconnecting ? '正在重连'
+    busyLabel: awaitingAnswer ? '' : running,
+    statusLabel: mcpQuestion ? (agentQuestion ? 'AI 和 MCP 等待回答' : 'MCP 等待回答')
+      : agentQuestion ? '等待回答' : mcpOffline ? 'MCP 正在重连' : s.agent.reconnecting ? '正在重连'
       : !connectedRun && (s.agent.connectionLost || s.context.error.value) ? '待重新连接' : '',
-    awaitingAnswer,
+    awaitingAnswer, mcpActive,
     pendingReviewCount: groupPendingChangesetFiles(s.editor.pendingChangesets).length,
     unreadCompletion: s.completion.value.unreadCompletion,
   };

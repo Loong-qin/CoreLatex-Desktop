@@ -74,7 +74,7 @@ function accept(socket, grant, token) {
         !frame.args || typeof frame.args !== 'object' || Array.isArray(frame.args)) return close();
     busy = true;
     try {
-      const reply = await session.call(frame.tool, frame.args);
+      const reply = await session.call(frame.tool, frame.args, { contextPaging: frame.contextPaging === true });
       if (!abort.signal.aborted) send({ id: frame.id, ...reply });
     } catch (e) {
       if (abort.signal.aborted) return;
@@ -105,6 +105,7 @@ export function mountDesktopMcp(app, user) {
     res.json({ ok: true });
   });
   const grants = new Map(), revisions = new Map();
+  const projectRevisions = id => revisions.get(id) ?? { revision: 0, workspaceRevision: 0, memoryRevision: 0 };
   const follow = Symbol('follow');
   const fixedRow = db.prepare('SELECT mode,seed,extended FROM desktop_mcp_grants WHERE project_id=?');
   const followRow = db.prepare('SELECT mode,seed,extended FROM desktop_mcp_follow WHERE user_id=?');
@@ -130,7 +131,11 @@ export function mountDesktopMcp(app, user) {
     const grant = {
       grantId, mode, user, token, scope: project ? 'project' : 'follow', ...(extended && { extended: true }),
       clients: new Set(), locks: new Map(), online: 0,
-      notify(target) { revisions.set(target.id, (revisions.get(target.id) ?? 0) + 1); },
+      notify(target, key = 'revision') {
+        const counters = projectRevisions(target.id);
+        counters[key]++;
+        revisions.set(target.id, counters);
+      },
       currentFile(target) { return workspace.currentFile(this.current(target).public_id); },
       readEditor(target, options, signal) {
         return editor.request(this.current(target), options, signal);
@@ -203,17 +208,20 @@ export function mountDesktopMcp(app, user) {
       return { enabled: !!row, mode: row?.mode ?? null, active: !!grants.get(key)?.online,
         ...(row?.extended === 1 && { extended: true }) };
     };
-    const activities = activity.list(id);
-    return { ...state(id), revision: revisions.get(id) ?? 0, ...(activities.length && { activities }),
+    const activities = activity.list(id), recentTasks = activity.recent(id);
+    return { ...state(id), ...projectRevisions(id), ...(activities.length && { activities }),
+      ...(recentTasks.length && { recentTasks }),
       follow: { ...state(follow), lockedProjects: [...new Set(grants.get(follow)?.locks.values())] } };
   };
   const route = '/api/projects/:projectId/desktop-mcp';
-  app.post(route + '/answer', express.json({ limit: '64kb' }), (req, res) => {
-    const { project, access } = requireProjectAccess(user, req.params.projectId, { write: true });
-    if (access !== 'owner') throw new HttpError(403, '仅项目所有者可回答 MCP 问题。');
-    activity.answer(project, req.body ?? {});
-    res.json({ ok: true });
-  });
+  for (const action of ['answer', 'cancel']) {
+    app.post(route + '/' + action, express.json({ limit: '64kb' }), (req, res) => {
+      const { project, access } = requireProjectAccess(user, req.params.projectId, { write: true });
+      if (access !== 'owner') throw new HttpError(403, '仅项目所有者可操作 MCP 任务。');
+      activity[action](project, req.body ?? {});
+      res.json({ ok: true });
+    });
+  }
   pruneMcpPreviews();
   app.get(route + '/proposals/:id/pdf', (req, res) => {
     const { project, access } = requireProjectAccess(user, req.params.projectId);

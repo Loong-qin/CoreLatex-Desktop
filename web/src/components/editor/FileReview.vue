@@ -13,7 +13,7 @@ const props = defineProps({
   pending: { type: Array, required: true }, groups: { type: Array, required: true }, busy: Boolean,
   canApply: Boolean, canRevert: Boolean,
 });
-const emit = defineEmits(['resolve-all', 'open-text', 'file-applied']);
+const emit = defineEmits(['resolve-all', 'open-text']);
 const store = useEditorStore();
 const ui = useUiStore();
 const context = useProjectContext();
@@ -177,7 +177,6 @@ async function decide(action, row = null) {
       item.kind === 'delete' ? { confirmDeletion: true } : { confirmFile: true });
     else result = await store.revertChangeset(id, filePath, proposalRevision);
     if (result === false || !current()) return;
-    if (action === 'accept' || item.mcpKept) emit('file-applied', item);
     const label = fileReviewLabel(item.kind);
     const verb = action === 'restore' ? '已恢复' : action === 'accept'
       ? (item.applied ? '已保留' : '已') + label : (item.applied ? '已撤销' + label : '已放弃' + label + '提案');

@@ -16,6 +16,8 @@ after(() => {
 const { projectDir } = await import('../src/config.js');
 const { desktopSession } = await import('../src/desktop.js');
 const { createApp } = await import('../src/index.js');
+const { prepareReviewCompilation } = await import('../src/services/agent/reviewCompilation.js');
+const { submitMcpProposal } = await import('../src/services/desktopMcpProposals.js');
 const {
   createChangeset, applyChangeset, getChangeset, getReviewBase, getReviewSnapshot, resolveReviewHunk, resolveReviewFiles,
 } = await import('../src/services/agent/changesets.js');
@@ -46,6 +48,53 @@ function project(files, apply = true) {
 
 const line = n => ({ baseFrom: n, baseTo: n, docFrom: n, docTo: n });
 const main = { path: 'main.tex', before: 'head\nold\ntail', after: 'head\nAI\ntail' };
+
+test('compilation overlays signed edits from both kinds of review without deciding either', () => {
+  const p = project([main]);
+  const plan = drafts => prepareReviewCompilation(p.id, drafts);
+  assert.equal(plan(), null, 'an applied working copy alone uses the ordinary compiler');
+  const file = { ...main, path: 'chapter.tex' };
+  fs.writeFileSync(path.join(p.dir, file.path), file.before);
+  const { id } = submitMcpProposal({ project: p, user: session.user, grantId: 'grant', taskId: 'task', files: [file] });
+  const mcp = () => ({ filePath: file.path, ...getReviewSnapshot(p.id, file.path, id) });
+  const edit = (snapshot, text) => ({ ...snapshot, edits: [{ ...line(2), editedText: text + '\n' }] });
+  const drafts = [edit(p.snapshot(), 'internal'), edit(mcp(), 'external')];
+  const preview = plan(drafts);
+  assert.deepEqual(preview.staged.map(({ path, after }) => [path, after]), [
+    ['main.tex', 'head\ninternal\ntail'], ['chapter.tex', 'head\nexternal\ntail'],
+  ]);
+  preview.assertCurrent();
+  assert.equal(p.disk(), main.after);
+  assert.equal(p.disk(file.path), main.before);
+  assert.equal(p.status(), 'pending');
+  assert.equal(getChangeset(id).status, 'pending');
+  assert.deepEqual([edit(p.snapshot(), 'internal'), edit(mcp(), 'external')], drafts);
+  for (const draft of drafts) {
+    assert.throws(() => plan([{ ...draft, reviewProof: 'invalid' }]), { status: 409 });
+    assert.throws(() => plan([{ ...draft, filePath: 'missing.tex' }]), { status: 409 });
+    assert.throws(() => plan([{ ...draft, edits: [{ ...line(1), editedText: 'wrong\n' }] }]), { status: 409 });
+  }
+  assert.throws(() => plan([drafts[0], drafts[0]]), { status: 400 });
+  assert.throws(() => plan([{ ...drafts[1], proposalId: id + 1 }]), { status: 409 });
+  p.hunk({ ...p.snapshot(), ...line(2), action: 'revert' });
+  assert.throws(() => preview.assertCurrent(), { status: 409 });
+  assert.throws(() => plan(drafts), { status: 409 });
+  assert.equal(plan().staged[0].after, file.after);
+});
+
+test('review preview preserves independent author edits and reports conflicting proposals', () => {
+  const p = project([main], false);
+  const staged = () => prepareReviewCompilation(p.id).staged;
+  const disk = path.join(p.dir, main.path);
+  fs.writeFileSync(disk, main.before + '\nmanual');
+  assert.equal(staged()[0].after, main.after + '\nmanual');
+  fs.writeFileSync(disk, 'head\nmanual\ntail');
+  assert.throws(staged, { status: 409 });
+  assert.equal(p.disk(), 'head\nmanual\ntail');
+  assert.equal(p.status(), 'pending');
+  createChangeset({ projectId: p.id, files: [{ ...main, after: 'another proposal' }] });
+  assert.throws(staged, /同一文件有多份待审修改/);
+});
 
 test('desktop routes accept a rewritten CRLF block and revert the remaining diff without losing the rewrite', async t => {
   const p = project([{ path: 'main.tex', before: 'head\r\nold\r\nkeep\r\noriginal', after: 'head\r\nAI\r\nkeep\r\nmore AI' }]);
@@ -91,6 +140,22 @@ test('desktop routes accept a rewritten CRLF block and revert the remaining diff
   assert.equal(accepted.results[0].current, 'head\r\n作者 🌱\r\n第二行\r\nkeep\r\nfinal');
   assert.equal(p.disk(), accepted.results[0].current);
   assert.deepEqual(accepted.changesets, []);
+});
+
+test('rejecting an inserted section restores file absence or an existing empty file in both review modes', () => {
+  for (const before of [null, '']) {
+    for (const batch of [false, true]) {
+      const p = project([{ path: 'main.tex', before, after: 'section\n' }]);
+      const snapshot = p.snapshot();
+      const result = batch ? p.batch([snapshot], 'revert').results[0]
+        : p.hunk({ ...snapshot, ...line(1), baseTo: 0, action: 'revert' });
+      assert.equal(result.pending, false);
+      assert.equal(!!result.deleted, before === null);
+      assert.equal(fs.existsSync(path.join(p.dir, 'main.tex')), before !== null);
+      if (before !== null) assert.equal(p.disk(), '');
+      assert.equal(p.status(), 'reverted');
+    }
+  }
 });
 
 test('added blank lines can be filled, and empty edits remove just the requested insertion', () => {

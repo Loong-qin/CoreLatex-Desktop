@@ -109,9 +109,19 @@ test('extended desktop MCP grants, document context and interactive tasks', {
     await api(workspace, 'POST', snapshot);
     for (const config of [fixed, automatic]) {
       const call = await client(t, config);
-      assert.equal((await call('connect_task', read)).permissions.extended, false);
+      const { permissions, taskId } = await call('connect_task', read);
+      assert.equal(permissions.extended, false);
+      const activity = (await api(a)).activities[0];
+      assert.equal(activity.taskId, taskId);
+      assert.equal(activity.intent, 'read');
+      assert.equal(activity.scope, config === fixed ? 'project' : 'follow');
+      assert.equal(activity.goal, read.goal);
+      assert.equal(activity.canCancel, true);
       await call('get_document_context', {}, 'EXTENDED_REQUIRED');
       await call('discard_task');
+      const ended = (await api(a)).recentTasks[0];
+      assert.equal(ended.taskId, taskId);
+      assert.equal(ended.state, 'discarded');
     }
     for (const extended of [null, 1, 'true']) await api(a, 'POST', { mode: 'read', extended }, 400);
     assert.ok(!('extended' in await api(a)));
@@ -180,9 +190,98 @@ test('extended desktop MCP grants, document context and interactive tasks', {
     await api(a + '/answer', 'POST', body, 409);
     await api(a + '/answer', 'POST', { taskId, questionId: second.prompt.questionId, answer: '张三' });
     assert.deepEqual(await next, { answer: '张三' });
+    const long = call('ask_user', { question: '其他约束？' });
+    const third = await waitForQuestion();
+    const answer = '保留公式。'.repeat(800);
+    await api(a + '/answer', 'POST', { taskId, questionId: third.prompt.questionId, answer });
+    assert.deepEqual(await long, { answer });
+    const refreshed = await call('get_task_context');
+    assert.equal(refreshed.permissions.contextPaging, true);
+    assert.equal(refreshed.contextPages.answers.total, 3);
+    const page = await call('get_task_context', { cursor: refreshed.contextPages.answers.nextCursor });
+    assert.equal(page.answers.at(-1).answer, answer);
+    assert.equal(page.nextCursor, null);
+    await call('write_file', { path: 'new.tex', content: 'test' }, 'READ_ONLY');
     assert.ok(!JSON.stringify(await api(a)).includes('张三'));
     await call('finish_task', { summary: '已确认' });
-    assert.ok(!(await api(a)).activities);
+    const completed = await api(a);
+    assert.ok(!completed.activities);
+    const [latest] = completed.recentTasks;
+    assert.equal(latest.taskId, taskId);
+    assert.equal(latest.state, 'completed');
+    assert.equal(latest.summary, '已确认');
+    assert.ok(Number.isSafeInteger(latest.endedAt));
+    assert.ok(!JSON.stringify(completed).includes('张三'));
+    await call('finish_task', { summary: '重复提交' });
+    assert.deepEqual((await api(a)).recentTasks, completed.recentTasks);
+    await api(a + '/cancel', 'POST', { taskId }, 409);
+  });
+
+  await t.test('tool activity exposes labels and outcomes only, and revisions follow immediate writes only', async t => {
+    const call = await client(t, fixed);
+    const { taskId } = await call('connect_task', { goal: '整理材料 token=keep-private', intent: 'repair' });
+    const current = async () => (await api(a)).activities.find(item => item.taskId === taskId);
+    const before = await api(a);
+    await call('read_file', { path: 'chapter.tex' });
+    const { tool } = await current();
+    assert.equal(tool.status, 'succeeded');
+    assert.equal(tool.path, 'chapter.tex');
+    assert.equal(tool.title, '读取文件');
+    assert.match(tool.summary, /第 1–1 行/);
+    await call('edit_file', { path: 'chapter.tex', search: 'alpha', replace: 'confidential draft' });
+    const changed = await current();
+    assert.equal(changed.pendingFiles, 1);
+    assert.match(changed.tool.summary, /暂存/);
+    await call('edit_file', { path: 'chapter.tex', search: 'missing', replace: 'replacement' }, 'EDIT_SEARCH_NOT_FOUND');
+    const failed = await current();
+    assert.equal(failed.tool.status, 'failed');
+    assert.equal(failed.pendingFiles, 1);
+    assert.doesNotMatch(JSON.stringify(failed), /keep-private|confidential|replacement|missing/);
+    const file = { path: '_workspace/notes.txt', content: 'workspace secret' };
+    await call('write_file', file);
+    await call('write_file', file);
+    await call('save_project_memory', { title: 'Notation', content: 'private memory' });
+    const state = await api(a);
+    assert.equal(state.revision, before.revision);
+    assert.equal(state.workspaceRevision, before.workspaceRevision + 1);
+    assert.equal(state.memoryRevision, before.memoryRevision + 1);
+    assert.doesNotMatch(JSON.stringify(state), /workspace secret|private memory/);
+    const elsewhere = await api(b);
+    assert.equal(elsewhere.memoryRevision, 0);
+    assert.equal(elsewhere.workspaceRevision, 0);
+    assert.ok(!elsewhere.recentTasks && !elsewhere.activities);
+    await call('delete_file', { path: file.path });
+    await call('discard_task');
+    assert.equal((await api(a)).workspaceRevision, before.workspaceRevision + 2);
+  });
+
+  await t.test('only the owner can stop one live task, including a waiting question, without revoking the pipe', async t => {
+    const first = await client(t, fixed), second = await client(t, fixed);
+    const { taskId } = await first('connect_task', { goal: '准备校对', intent: 'repair' });
+    const peer = await second('connect_task', read);
+    await first('write_file', { path: 'new.tex', content: 'pending' });
+    const reply = first('ask_user', { question: '选用哪种格式？' }, 'TASK_CANCELLED');
+    const { prompt } = await waitForQuestion();
+    await api(a + '/cancel', 'POST', { taskId }, 403, 'invalid');
+    await api(b + '/cancel', 'POST', { taskId }, 409);
+    assert.equal((await api(a)).activities.length, 2);
+    await api(a + '/cancel', 'POST', { taskId });
+    await reply;
+    const state = await api(a);
+    assert.ok(state.active && state.enabled && state.extended);
+    assert.deepEqual(state.activities.map(item => item.taskId), [peer.taskId]);
+    assert.equal(state.recentTasks[0].state, 'cancelled');
+    assert.equal(state.recentTasks[0].taskId, taskId);
+    assert.equal((await first('task_status')).state, 'cancelled');
+    await first('finish_task', { summary: '继续' }, 'TASK_CANCELLED');
+    await api(a + '/answer', 'POST', { taskId, questionId: prompt.questionId, answer: '不要继续' }, 409);
+    await api(a + '/cancel', 'POST', { taskId }, 409);
+    await first('connect_task', read);
+    assert.ok(!(await first('list_files')).files.some(file => file.path === 'new.tex'));
+    await first('finish_task', { summary: '已确认' });
+    assert.equal((await second('read_file', { path: 'main.tex' })).content, 'alpha main');
+    await second('finish_task', { summary: '已确认' });
+    assert.equal((await api(a)).recentTasks.length, 5);
   });
 
   await t.test('a disconnected client drops its question and progress without revoking the grant', async t => {
@@ -197,6 +296,8 @@ test('extended desktop MCP grants, document context and interactive tasks', {
     for (let i = 0; i < 100 && (await api(a)).active; i++) await delay(20);
     const state = await api(a);
     assert.ok(state.extended && !state.active && !state.activities);
+    assert.equal(state.recentTasks[0].state, 'disconnected');
+    assert.doesNotMatch(JSON.stringify(state.recentTasks), /署名|正在整理/);
   });
 
   await t.test('revocation cancels a waiting question and a basic reissue cannot reuse extended rights', async t => {
@@ -208,6 +309,7 @@ test('extended desktop MCP grants, document context and interactive tasks', {
     await reply;
     const state = await api(a);
     assert.ok(!state.activities && !state.enabled && !('extended' in state));
+    assert.ok(!state.recentTasks?.some(item => item.scope === 'project'));
     assert.equal(state.follow.extended, true);
     await api(a + '/answer', 'POST', { taskId, questionId: prompt.questionId, answer: '过期' }, 409);
     const basic = await client(t, await pair(follow, { mode: 'read' }));

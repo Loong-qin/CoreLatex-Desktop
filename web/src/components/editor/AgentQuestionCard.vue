@@ -7,7 +7,8 @@ const expanded = ref(false);
 const bodyId = 'agent-question-' + useId();
 const options = computed(() => (props.question.options || []).map((option) => typeof option === 'string'
   ? option : String(option?.label || option?.text || option?.value || '')));
-watch(() => [props.question.questionId, props.question.question], () => { expanded.value = false; });
+// Polling and reconnects can replace the snapshot of the same question.
+watch([() => props.question.questionId, () => props.question.question], () => { expanded.value = false; });
 </script>
 
 <template>
@@ -26,7 +27,7 @@ watch(() => [props.question.questionId, props.question.question], () => { expand
           :disabled="disabled" @click="emit('answer', option)">{{ option }}</button>
       </div>
     </div>
-    <span class="question-hint muted">{{ options.length ? '点击选项即可回答，也可以在下方输入自己的回答。' : '可以在下方输入自己的回答。' }}</span>
+    <span class="question-hint muted">{{ options.length ? '可点击选项直接回答，或在下方输入。' : '' }}按 Enter 回答，Shift+Enter 换行。</span>
   </section>
 </template>
 

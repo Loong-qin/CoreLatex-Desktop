@@ -9,6 +9,7 @@ import App from '../src/App.vue';
 import DesktopMcp from '../src/components/editor/DesktopMcp.vue';
 import { api, sseGet } from '../src/api.js';
 import { desktopFiles } from '../src/lib/desktopFiles.js';
+import { notifyAgentCompletion, notifyAgentQuestion } from '../src/lib/agentCompletionSound.js';
 import { useProjectContext, useWorkspaceContext } from '../src/lib/projectContext.js';
 import { saveWorkspaceSession } from '../src/lib/workspaceSession.js';
 import { useAuthStore } from '../src/stores/auth.js';
@@ -17,9 +18,12 @@ import { useDesktopUpdatesStore } from '../src/stores/desktopUpdates.js';
 vi.mock('../src/lib/platform.js', () => ({ DESKTOP: true }));
 vi.mock('#editor-files', () => import('../src/lib/desktopFiles.js'));
 vi.mock('../src/api.js', async original => ({ ...await original(), sseGet: vi.fn() }));
+vi.mock('../src/lib/agentCompletionSound.js', async original => ({
+  ...await original(), notifyAgentCompletion: vi.fn(), notifyAgentQuestion: vi.fn(),
+}));
 
 let pinia, app, root, router, workspace, editors, report, grant, follow, revision, get, activities;
-let contexts;
+let contexts, updates;
 const workspacePath = '/api/desktop/mcp/workspace';
 const projects = ['A', 'B'].map(publicId => ({ publicId, name: '论文 ' + publicId }));
 const disabled = { enabled: false, mode: null, active: false };
@@ -67,6 +71,9 @@ beforeEach(() => {
   ] });
   editors = {};
   contexts = {};
+  updates = { A: {}, B: {} };
+  notifyAgentCompletion.mockClear();
+  notifyAgentQuestion.mockClear();
   sseGet.mockReset().mockImplementation(() => new Promise(() => {}));
   activities = {};
   follow = { ...disabled, lockedProjects: [] };
@@ -78,7 +85,7 @@ beforeEach(() => {
   get = vi.spyOn(api, 'get').mockImplementation(async path => {
     if (path.endsWith('/desktop-mcp')) {
       const id = path.split('/')[3];
-      return { ...disabled, follow, revision: revision[id], activities: activities[id] };
+      return { ...disabled, follow, revision: revision[id], activities: activities[id], ...updates[id] };
     }
     if (path.includes('view=all')) return { projects: projects.map(p => ({ ...p, archived: true })) };
     if (path.includes('view=archived')) return { projects: [] };
@@ -269,22 +276,31 @@ it('shows progress and answers only in the project of the waiting MCP task', asy
   activities.A = [task];
   await vi.advanceTimersByTimeAsync(2500);
   expect(root.querySelector('.mcp-trigger').textContent).toContain('核对引用');
+  expect(workspace.projects.value[0].busyLabel).toBe('MCP 执行中');
   await visit('/project/B');
   const prompt = { questionId: 'first', question: '参考文献格式？', options: ['APA', 'MLA'] };
   activities.A = [{ ...task, prompt }];
+  editors.A.compile.status = 'running';
   await vi.advanceTimersByTimeAsync(2500);
-  expect(workspace.projects.value.find(p => p.publicId === 'A').awaitingAnswer).toBe(true);
+  expect(workspace.projects.value.find(p => p.publicId === 'A')).toMatchObject({
+    awaitingAnswer: true, busyLabel: '', statusLabel: 'MCP 等待回答',
+  });
+  expect(notifyAgentQuestion).toHaveBeenCalledWith({
+    projectId: 'A', runId: 'mcp-one', questionId: 'first', live: true,
+  });
   expect(root.querySelector('.mcp-trigger').textContent).not.toContain('待回答');
   await click('MCP 插件');
   expect(document.querySelector('.mcp-task')).toBeNull();
   await visit('/project/A');
   await click('MCP · 待回答');
   expect(document.querySelector('.mcp-task').textContent).toContain('参考文献格式？');
+  expect(notifyAgentQuestion).toHaveBeenCalledOnce();
   grant.mockImplementationOnce(() => {
     activities.A = [{ ...task, prompt: { questionId: 'second', question: '作者姓名？' } }];
     return { ok: true };
   });
   await click('APA');
+  expect(notifyAgentQuestion).toHaveBeenCalledTimes(2);
   expect(grant).toHaveBeenCalledWith('/api/projects/A/desktop-mcp/answer', { taskId: 'one', questionId: 'first', answer: 'APA' });
   const input = document.querySelector('.mcp-task textarea');
   input.value = '张三';
@@ -296,6 +312,104 @@ it('shows progress and answers only in the project of the waiting MCP task', asy
   expect(grant).toHaveBeenLastCalledWith('/api/projects/A/desktop-mcp/answer', { taskId: 'one', questionId: 'second', answer: '张三' });
   expect(workspace.projects.value.find(p => p.publicId === 'A').awaitingAnswer).toBe(false);
   expect(document.querySelector('.mcp-task')).toBeNull();
+});
+
+it('observes restored, never-mounted projects and retires their requests when the tab closes', async () => {
+  follow = { enabled: true, mode: 'repair', active: true, lockedProjects: ['论文 B'] };
+  saveWorkspaceSession(1, { projects, activeProjectId: 'A' });
+  useAuthStore(pinia).user = { id: 1 };
+  const task = { taskId: 'run', scope: 'follow', intent: 'read', goal: '核对来源' };
+  activities.B = [{ ...task, prompt: { questionId: 'restored', question: '旧问题' } }];
+  updates.B.recentTasks = [{ taskId: 'old', state: 'completed', summary: '历史摘要' }];
+  await mount('/project/A');
+  const project = () => workspace.projects.value.find(p => p.publicId === 'B');
+  expect(editors.B).toBeUndefined();
+  expect(project().awaitingAnswer).toBe(true);
+  expect(notifyAgentQuestion).not.toHaveBeenCalled();
+  expect(notifyAgentCompletion).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain('旧问题');
+  activities.B = [task];
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(project().busyLabel).toBe('MCP 执行中');
+  activities.B = [{ ...task, prompt: { questionId: 'live', question: '新问题' } }];
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(notifyAgentQuestion).toHaveBeenCalledOnce();
+  expect(project().statusLabel).toBe('MCP 等待回答');
+
+  activities.B = [];
+  updates.B.recentTasks = [{ ...task, state: 'completed', summary: '后台核查结果' }, ...updates.B.recentTasks];
+  await vi.advanceTimersByTimeAsync(7500);
+  expect(project()).toMatchObject({ awaitingAnswer: false, busyLabel: '', unreadCompletion: true });
+  expect(notifyAgentCompletion).toHaveBeenCalledWith({
+    projectId: 'B', runId: 'mcp-run', state: 'completed', live: true,
+  });
+  expect(JSON.stringify([pinia.state.value, sessionStorage, localStorage, report.mock.calls])).not.toContain('后台核查结果');
+  expect(root.querySelector('.mcp-trigger').title).not.toContain('后台核查结果');
+  await visit('/project/B');
+  expect(project().unreadCompletion).toBe(false);
+  await click('MCP 插件');
+  expect(document.querySelector('.mcp-result').textContent).toContain('后台核查结果');
+  expect(notifyAgentCompletion).toHaveBeenCalledOnce();
+  await workspace.closeProject(projects[1]);
+  await tick();
+  get.mockClear();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(get.mock.calls.some(([path]) => path === '/api/projects/B/desktop-mcp')).toBe(false);
+});
+
+it('distinguishes fast completions from interruption, revocation and review notifications', async () => {
+  follow = { enabled: true, mode: 'repair', active: true, lockedProjects: [] };
+  await mount('/project/A');
+  await visit('/project/B');
+  const project = () => workspace.projects.value.find(p => p.publicId === 'A');
+  const recent = state => ({ taskId: state, state, summary: '结果' });
+  updates.A.recentTasks = ['cancelled', 'disconnected', 'discarded'].map(recent);
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(notifyAgentCompletion).not.toHaveBeenCalled();
+  expect(project().unreadCompletion).toBe(false);
+  updates.A.recentTasks = [recent('review_ready'), ...updates.A.recentTasks];
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(notifyAgentCompletion).toHaveBeenCalledOnce();
+  expect(project().unreadCompletion).toBe(false);
+  updates.A.recentTasks = [recent('completed'), ...updates.A.recentTasks];
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(project().unreadCompletion).toBe(true);
+  expect(notifyAgentCompletion).toHaveBeenCalledTimes(2);
+  follow = { ...disabled, lockedProjects: [] };
+  updates.A.recentTasks = [];
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(notifyAgentCompletion).toHaveBeenCalledTimes(2);
+});
+
+it('refreshes only changed workspace and memory views, coalescing slow memory responses and retrying failures', async () => {
+  follow = { enabled: true, mode: 'repair', active: true, lockedProjects: [] };
+  updates.A = { workspaceRevision: 1, memoryRevision: 3 };
+  await mount('/project/A');
+  const agent = contexts.A.agent;
+  agent.projectId = 'A';
+  const slow = Promise.withResolvers();
+  const memories = vi.spyOn(agent, 'loadMemories').mockReturnValueOnce(slow.promise)
+    .mockRejectedValueOnce(new Error('offline')).mockResolvedValue([]);
+  const reviews = vi.spyOn(editors.A, 'loadPendingChangesets');
+  const workspaceChange = vi.spyOn(editors.A, 'markWorkspaceChanged');
+  await visit('/project/B');
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(memories).not.toHaveBeenCalled();
+  expect(workspaceChange).not.toHaveBeenCalled();
+  updates.A = { workspaceRevision: 2, memoryRevision: 4 };
+  await vi.advanceTimersByTimeAsync(2500);
+  updates.A.memoryRevision++;
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(memories).toHaveBeenCalledOnce();
+  expect(memories).toHaveBeenCalledWith('A');
+  slow.resolve([]);
+  await tick();
+  expect(memories).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(memories).toHaveBeenCalledTimes(3);
+  expect(workspaceChange).toHaveBeenCalledOnce();
+  expect(editors.B.workspaceVersion).toBe(0);
+  expect(reviews).not.toHaveBeenCalled();
 });
 
 it('refreshes a previously disabled cached tab and observes completion in the locked background project', async () => {

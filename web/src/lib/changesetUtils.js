@@ -1,10 +1,19 @@
+import { DESKTOP } from './platform.js';
+
 export const fileReviewKind = file => file?.deletion ? 'delete' : file?.fileReview;
 export const fileReviewLabel = kind => ({ add: '新增', replace: '替换', delete: '删除' })[kind] || '文件变更';
 export const requiresManualReview = cs => !!(cs?.manualOnly || cs?.externalAgent);
 export const isMcpProposal = cs => cs?.externalAgent === 'CoreLatex MCP' && !!cs.manualOnly;
-// A final rejection can follow an earlier approval of a different file.
-// Use persisted decisions so reopening the editor doesn't lose that state.
-const hasKeptChanges = cs => cs.files.some(file => file.status === 'accepted' || file.partiallyAccepted);
+export const canReviewMcp = g => DESKTOP && !!g?.mcpId && g.changesetIds.length === 1 && !g.binary && !g.fileReviews.length;
+
+// A live preview follows all decisions, including a complete rejection.
+// Without a preview, keep the existing automatic build when an MCP proposal
+// finishes with at least one retained edit, even after a restart.
+export function needsReviewCompile(compile, before, after, action) {
+  if (compile.reviewPreview || compile.pdfReviewPreview || compile.status === 'running') return true;
+  return before.some(cs => isMcpProposal(cs) && !after.some(next => next.id === cs.id) &&
+    (action === 'accept' || cs.files.some(file => file.status === 'accepted' || file.partiallyAccepted)));
+}
 
 export function pendingMcpFile(cs, filePath) {
   return isMcpProposal(cs) && cs.status === 'pending' && cs.files?.some(f =>
@@ -34,7 +43,7 @@ function reviewEntry(cs, file) {
   const kind = fileReviewKind(file);
   return { id: cs.id, filePath: file.filePath, kind, proposalRevision: cs.proposalRevision ?? 0,
     ...(cs.externalAgent && { externalAgent: cs.externalAgent }),
-    ...(isMcpProposal(cs) && { mcpId: cs.id, mcpKept: hasKeptChanges(cs) }),
+    ...(isMcpProposal(cs) && { mcpId: cs.id }),
     applied: kind !== 'delete' && !!(file.applied ?? cs.applied), binary: !!file.binary,
     beforeBytes: file.beforeBytes, afterBytes: file.afterBytes };
 }
@@ -68,7 +77,7 @@ export function groupPendingChangesetFiles(changesets) {
       }
       if (fileReviewKind(f)) {
         const entry = reviewEntry(cs, f);
-        if (entry.mcpId) { g.mcpId = entry.mcpId; g.mcpKept = entry.mcpKept; }
+        if (entry.mcpId) g.mcpId = entry.mcpId;
         g.fileReviews.push(entry);
         map.set(f.filePath, g);
         continue;
@@ -83,7 +92,6 @@ export function groupPendingChangesetFiles(changesets) {
       if (!applied && requiresManualReview(cs)) g.manualOnly = true;
       if (!applied && !f.binary && isMcpProposal(cs)) {
         g.mcpId = cs.id;
-        g.mcpKept = hasKeptChanges(cs);
         g.partiallyAccepted = !!f.partiallyAccepted;
       }
       g.applied = applied && !g.proposalIds.length;

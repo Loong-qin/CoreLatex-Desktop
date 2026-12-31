@@ -9,7 +9,7 @@
       <span v-else-if="!DESKTOP && store.myRole === 'viewer'" class="badge" title="只读成员"><span class="badge-full">只读成员</span><span class="badge-short">只读</span></span>
       <!-- 协作信息：在线协作者头像 + 在线人数 + 共享编辑人数 -->
       <button v-if="DESKTOP && store.projectId && !store.readOnly" type="button" class="desktop-save" :class="{ failed: failedFile }"
-        :title="failedFile ? failedFile.error : store.reviewDrafts.size ? '手改草稿保留后才写入正文并参与编译' : '文档自动保存在此电脑上'" :disabled="!failedFile" @click="showFailedFile">
+        :title="failedFile ? failedFile.error : store.reviewDrafts.size ? '手改草稿可直接编译预览，保留后写入正文' : '文档自动保存在此电脑上'" :disabled="!failedFile" @click="showFailedFile">
         <UiIcon :name="failedFile ? 'failure' : savingFile ? 'loading' : 'success'" />
         <span aria-live="polite">{{ failedFile ? '保存失败' : savingFile ? '正在保存' : store.reviewDrafts.size ? '有手改待保留' : '已保存到本机' }}</span>
       </button>
@@ -118,7 +118,7 @@
       <!-- 中央编辑区：右缘概览条（兼滚动条）标注审阅块/错误警告/选中词/光标与视口位置 -->
       <section class="center" :inert="overlayVisible ? true : null">
         <EditorToolbar />
-        <div class="review-region"><ChangesetBar @mcp-applied="compileAfterMcpReview" /></div>
+        <div class="review-region"><ChangesetBar /></div>
         <div class="editor-host">
           <div class="editor-surface">
             <VisualView v-if="store.viewMode === 'visual'" />
@@ -540,11 +540,14 @@ function resetSidePanes() {
   localStorage.setItem('corelatex.sideMidPct', '25');
 }
 
-function compileAfterMcpReview() {
-  if (!isCurrentView() || store.readOnly || !desktopTex?.ready.value || store.compileSettingsSaving || store.compile.status === 'running') return;
-  // The normal preview and diagnostics display the result without opening a drawer.
+// Coalesce decisions made during a build. A background project refreshes its
+// own preview on return without opening a drawer or stealing another tab.
+if (DESKTOP) watch(() => store.reviewCompileRequested && projectActive.value && desktopTex.ready.value &&
+  !store.reviewBusy && !store.compileSettingsSaving && store.compile.status !== 'running', ready => {
+  if (!ready || !isCurrentView() || store.readOnly) return;
+  store.reviewCompileRequested = false;
   store.compileProject().catch(() => {});
-}
+});
 
 // Ctrl/Cmd+S：协同已实时落盘，这里触发编译（服务端会先 flush 防抖中的变更）
 function onSaveCompile(preview = false) {
@@ -688,9 +691,18 @@ function onSynctexForward() {
   locateInPdf();
 }
 
-function onJumpToCode({ file, line, column }) {
+async function onJumpToCode({ file, line, column, reviewPreview }) {
   if (!file) return;
   pdfLocateController?.abort();
+  if (DESKTOP && reviewPreview) {
+    codeNavigator.cancel();
+    try {
+      if (!await store.openCompiledReview(file) || !isCurrentView()) return;
+    } catch (error) {
+      ui.error(error.message || '无法打开待审源码');
+      return;
+    }
+  }
   return codeNavigator.open(file, { line: Math.max(0, (line || 1) - 1), col: Math.max(0, (column || 1) - 1) });
 }
 

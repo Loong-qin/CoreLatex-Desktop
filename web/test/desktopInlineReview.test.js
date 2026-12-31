@@ -8,6 +8,7 @@ import { api } from '../src/api.js';
 import { desktopFiles } from '../src/lib/desktopFiles.js';
 import { setReviewFocus } from '../src/lib/editableReview.js';
 import { editorRuntime } from '../src/lib/editorRuntime.js';
+import { createEditorNavigator } from '../src/lib/editorNavigation.js';
 import { loadReviewDrafts } from '../src/lib/reviewDrafts.js';
 import { useEditorStore } from '../src/stores/editor.js';
 import { useUiStore } from '../src/stores/ui.js';
@@ -131,6 +132,61 @@ function expectCurrent(view, deleted, added) {
     if (element) expect(markers[0]).toBe(element);
   }
 }
+
+it.each([false, true])('compiles green edits without applying them, including after leaving review (MCP=%s)', async staged => {
+  const current = 'title\nnew\nend';
+  const { editor, replace, click, post } = await openReview('title\nold\nend', current, { staged });
+  await replace('new', 'my draft');
+  const build = { status: 'success', jobId: 'review-1', pdfJobId: 'review-1', pdfUrl: 'review.pdf',
+    reviewPreview: true, logUrl: 'review.log' };
+  post.mockResolvedValue(build);
+  for (const leave of [false, true]) {
+    if (leave) { click('退出审阅'); await nextTick(); }
+    await editor.compileProject();
+    expect(post).toHaveBeenCalledTimes(leave ? 2 : 1);
+    const [path, body] = post.mock.calls.at(-1);
+    expect(path).toBe(url + '/compile');
+    expect(body.reviewDrafts).toEqual([{
+      filePath, current, revision: 7, reviewProof: 'proof-7', ...(staged && { proposalId }),
+      edits: [{ baseFrom: 2, baseTo: 2, docFrom: 2, docTo: 2, editedText: 'my draft\n' }],
+    }]);
+    expect(editor.compile).toMatchObject({ ...build, pdfReviewPreview: true });
+    expect(editor.versionsStamp).toBe(0);
+    expect(editor.reviewDrafts.get(filePath).edits).toEqual({ 0: 'my draft\n' });
+    expect(editor.pendingChangesets).toHaveLength(1);
+  }
+  post.mockResolvedValueOnce({ status: 'failed', reviewPreview: true, jobId: 'review-2', logUrl: 'error.log' });
+  await editor.compileProject();
+  expect(editor.compile).toMatchObject({ status: 'failed', pdfUrl: build.pdfUrl, pdfReviewPreview: true, logUrl: 'error.log' });
+});
+
+it('navigates from a preview to the correct line of a proposed file that has no disk copy', async () => {
+  const current = 'new file\nsecond line\n';
+  const { editor, click, post, replace } = await openReview('', current, { staged: true, missing: true });
+  await replace('new file', 'my first line\nmy second line');
+  click('退出审阅');
+  await vi.waitFor(() => expect(editorRuntime.filePath).toBe(otherPath));
+  expect(editor.openFiles).not.toContain(filePath);
+  expect(await editor.openCompiledReview(filePath)).toBe(true);
+  const navigator = createEditorNavigator(editor, editorRuntime);
+  expect(await navigator.open(filePath, { line: 2, col: 3 })).toBe(true);
+  const { doc, selection } = editorRuntime.view.state;
+  expect(doc.toString()).toBe('my first line\nmy second line\nsecond line\n');
+  expect(selection.main.head).toBe(doc.line(3).from + 3);
+  expect(editor.diffReview).toMatchObject({ filePath, proposalId, missing: true });
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('refreshes the compiled preview after rejection of the last MCP change', async () => {
+  const { editor, decide, post } = await openReview('old\n', 'new\n', { staged: true });
+  post.mockResolvedValueOnce({ status: 'success', reviewPreview: true, jobId: 'review-1',
+    pdfJobId: 'review-1', pdfUrl: 'draft.pdf' });
+  await editor.compileProject();
+  expect(editor.reviewCompileRequested).toBe(false);
+  await decide('撤销此修改', 'old\n');
+  expect(editor.pendingChangesets).toHaveLength(0);
+  expect(editor.reviewCompileRequested).toBe(true);
+});
 
 it('focuses identical changes by index without mutating the other widgets or the document', async () => {
   const current = 'new\nsame\nnew\n';
@@ -615,6 +671,18 @@ it('locks a staged review on a conflicting disk refresh and restores the externa
   expect(text()).toBe('external\n');
   await desktopFiles.flushAll();
   expect(post).not.toHaveBeenCalled();
+});
+
+it('closes the tab and refreshes the tree when the last hunk reverts an applied creation', async () => {
+  const { editor, post } = await openReview('', 'new\n');
+  editor.gotoDiffHunk(0);
+  post.mockResolvedValueOnce({ filePath, pending: false, deleted: true, current: '', base: '', resolved: true, changesets: [] });
+  const tree = vi.spyOn(editor, 'loadTree').mockResolvedValue();
+  expect(await editor.revertCurrentHunk()).toBe(true);
+  expect(tree).toHaveBeenCalledOnce();
+  expect(editor.openFiles).not.toContain(filePath);
+  expect(editor.diffReview).toBeNull();
+  expect(desktopFiles.get(projectId, filePath)).toBeUndefined();
 });
 
 it.each(['exit', 'close', 'revert'])('drops a virtual MCP tab without creating a file on %s', async action => {

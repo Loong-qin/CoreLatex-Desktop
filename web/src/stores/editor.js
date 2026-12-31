@@ -8,7 +8,7 @@ import { useProjectContext } from '../lib/projectContext.js';
 import { computeInlineDiff } from '../lib/diffDecorations.js';
 import { reviewDraftText } from '../lib/editableReview.js';
 import { loadReviewDrafts, saveReviewDrafts, matchesReviewDraft, reviewEdits, remainingReviewDraft } from '../lib/reviewDrafts.js';
-import { changesetFileApplied, fileReviewKind, groupPendingChangesetFiles, pendingFileReview, pendingMcpFile, requiresManualReview } from '../lib/changesetUtils.js';
+import { canReviewMcp, changesetFileApplied, fileReviewKind, groupPendingChangesetFiles, isMcpProposal, needsReviewCompile, pendingFileReview, pendingMcpFile, requiresManualReview } from '../lib/changesetUtils.js';
 import { planReview, prepareReviewBatch, submitReviewBatch } from '../lib/reviewBatch.js';
 
 const COMPILE_SETTINGS_TIMEOUT_MS = 30 * 1000;
@@ -95,6 +95,7 @@ const editorOptions = {
     editorFontSize: Number(localStorage.getItem('corelatex.editorFontSize')) || 13,
     // 变更集审阅态：非 null 时编辑区显示该文件的行内 diff（替代弹窗）
     reviewBusy: false,
+    reviewCompileRequested: false,
     reviewDrafts: new Map(),
     reviewDraftStorageError: false,
     diffReview: null, // { changesetIds, filePath, base, hunks, ... }
@@ -108,6 +109,8 @@ const editorOptions = {
       warnings: [],
       pdfUrl: '',
       pdfJobId: null,
+      reviewPreview: false,
+      pdfReviewPreview: false,
       logUrl: '',
       jobId: null,
       durationMs: 0,
@@ -343,6 +346,20 @@ const editorOptions = {
       this._setReviewDraft(path, null);
       if (this.diffReview?.filePath === path) this.diffReview.signal++;
     },
+    openReviewGroup(group) {
+      return canReviewMcp(group)
+        ? this.openDiffReview([group.mcpId], group.filePath, false)
+        : this.openDiffReview(group.appliedIds, group.filePath, true);
+    },
+    // SyncTeX and diagnostics point into the compiled text. A proposed file
+    // may not exist on disk, and a local draft may have shifted later lines.
+    async openCompiledReview(filePath) {
+      if (this.diffReview?.filePath === filePath) return true;
+      const group = groupPendingChangesetFiles(this.pendingChangesets).find(g => g.filePath === filePath);
+      if (canReviewMcp(group) || (group?.appliedIds.length && this.reviewDrafts.has(filePath)))
+        return this.openReviewGroup(group);
+      return true;
+    },
     async openDiffReview(changesetIds, filePath, applied = true, auto = false) {
       if (this.reviewBusy) return false;
       const proposalId = !applied && changesetIds[0];
@@ -350,8 +367,14 @@ const editorOptions = {
         this.pendingChangesets.find(cs => cs.id === proposalId), filePath))) return false;
       const { projectId, projectVersion } = this;
       const request = ++this.reviewRequest;
-      const isCurrent = () => this.isCurrentProject(projectId, projectVersion) && request === this.reviewRequest;
-      const snapshot = await this._readDiffReview(filePath, isCurrent, undefined, proposalId);
+      const isCurrent = () => this.isCurrentProject(projectId, projectVersion) && request === this.reviewRequest
+        && (!auto || !proposalId || this._canAutoReviewMcp(proposalId, filePath));
+      // A poll must not supersede an explicit review while its snapshot loads.
+      const notifications = notificationsFor(this);
+      if (!auto) notifications.manualReview = request;
+      let snapshot;
+      try { snapshot = await this._readDiffReview(filePath, isCurrent, undefined, proposalId); }
+      finally { if (notifications.manualReview === request) delete notifications.manualReview; }
       if (!isCurrent() || !snapshot) return false;
       if (!snapshot.pending || snapshot.deleted) {
         this._checkReviewDraft(filePath, null);
@@ -502,7 +525,7 @@ const editorOptions = {
     },
     _beginReviewMutation() {
       if (this.reviewBusy || this.diffReview?.busy) return null;
-      const token = { projectId: this.projectId, projectVersion: this.projectVersion };
+      const token = { projectId: this.projectId, projectVersion: this.projectVersion, before: [...this.pendingChangesets] };
       reviewMutations.set(this, token);
       this.reviewBusy = true;
       this._invalidateReviewReads();
@@ -516,27 +539,22 @@ const editorOptions = {
       }
       this._invalidateReviewReads();
       const notifications = notificationsFor(this);
-      if (hasAuthoritativeList) {
-        // The response already contains the pending list for the committed decision.
-        reviewMutations.delete(this);
-        this.reviewBusy = false;
-        if (notifications.pending) void this.loadPendingChangesets();
-        else this._autoReviewNotifications(notifications);
-        return;
-      }
-      notifications.pending = true;
-      let refreshed = false;
+      let refreshed = hasAuthoritativeList;
+      if (!hasAuthoritativeList) notifications.pending = true;
       // Keep the operation locked until the server state after the write is
       // visible. A notification arriving during this read queues one more read.
-      while (notifications.pending && reviewMutations.get(this) === token) {
+      while (!hasAuthoritativeList && notifications.pending && reviewMutations.get(this) === token) {
         refreshed = await this.loadPendingChangesets({ mutation: token });
         if (!refreshed) break;
       }
       if (reviewMutations.get(this) !== token || !this.isCurrentProject(token.projectId, token.projectVersion)) return;
       reviewMutations.delete(this);
-      this._invalidateReviewReads();
+      if (!hasAuthoritativeList) this._invalidateReviewReads();
       this.reviewBusy = false;
-      if (refreshed) this._autoReviewNotifications(notifications);
+      if (DESKTOP && token.action && needsReviewCompile(this.compile, token.before, this.pendingChangesets, token.action))
+        this.reviewCompileRequested = true;
+      if (hasAuthoritativeList && notifications.pending) void this.loadPendingChangesets();
+      else if (refreshed) this._autoReviewNotifications(notifications);
     },
     async resolveCurrentHunk(action) {
       const dr = this.diffReview;
@@ -575,10 +593,11 @@ const editorOptions = {
           ...(action === 'accept' && draft?.edits[hunkIdx] != null ? { editedText: draft.edits[hunkIdx] } : {}),
         });
         const created = dr.missing && snapshot.missing === false && action === 'accept';
-        if (DESKTOP && !snapshot.missing) await desktopFiles.refresh(projectId, dr.filePath);
+        if (DESKTOP && !snapshot.missing && !snapshot.deleted) await desktopFiles.refresh(projectId, dr.filePath);
         if (!isCurrent()) return false;
         this._invalidateReviewReads();
         const resolved = snapshot.resolved !== false;
+        if (resolved) token.action = action;
         if (resolved && dr.proposalId) {
           for (const d of this.recentDeletions) if (d.id === dr.proposalId) d.proposalRevision++;
         }
@@ -592,7 +611,8 @@ const editorOptions = {
           this._applyPendingChangesets(snapshot.changesets);
           hasAuthoritativeList = true;
         }
-        if (created) await this.loadTree().catch(() => useUiStore().toast('已创建文件，文件列表刷新失败。', 'warn'));
+        if (resolved && snapshot.deleted) this.closeFile(dr.filePath);
+        if (created || snapshot.deleted) await this.loadTree().catch(() => useUiStore().toast('文件已变更，文件列表刷新失败。', 'warn'));
         return resolved;
       } catch (error) {
         if (isCurrent()) {
@@ -703,7 +723,21 @@ const editorOptions = {
         const saving = pendingProjectEdits(projectId, controller.signal);
         if (saving) await saving;
         if (!this.isCurrentProject(projectId, projectVersion)) return;
-        const r = await api.post(`/api/projects/${projectId}/compile`, { ...(selectedEngine ? { engine: selectedEngine } : {}), ...(selectedVersion ? { texVersion: selectedVersion } : {}), persistSelection: false }, { signal: controller.signal });
+        const current = () => this.isCurrentProject(projectId, projectVersion);
+        const drafts = DESKTOP ? [...this.reviewDrafts].filter(([, draft]) => !draft.stale) : [];
+        // Include edits from every reviewed file, even after closing its tab.
+        // The server owns proposal contents and checks the signed hunk coordinates.
+        const reviewDrafts = await Promise.all(drafts.map(async ([filePath, draft]) => {
+          const input = await this._reviewTextDecision(filePath, 'preview', current, draft.proposalId, controller.signal);
+          if (!input?.edits?.length || this.reviewDrafts.get(filePath) !== draft)
+            throw new Error(`${filePath} 的审阅草稿已变化，请重新编译。`);
+          return { ...input, ...(draft.proposalId && { proposalId: draft.proposalId }) };
+        }));
+        if (!current()) return;
+        const r = await api.post(`/api/projects/${projectId}/compile`, {
+          ...(selectedEngine && { engine: selectedEngine }), ...(selectedVersion && { texVersion: selectedVersion }),
+          ...(reviewDrafts.length && { reviewDrafts }), persistSelection: false,
+        }, { signal: controller.signal });
         if (!this.isCurrentProject(projectId, projectVersion)) return;
         const errors = r.errors?.length ? r.errors : r.status === 'failed'
           ? [{ source: 'compiler', file: '', line: 0, message: r.compileEvidence?.message || '编译未生成 PDF，请查看本次编译日志。' }]
@@ -715,6 +749,8 @@ const editorOptions = {
           warnings: r.warnings || [],
           pdfUrl: r.status === 'success' ? r.pdfUrl || '' : this.compile.pdfUrl,
           pdfJobId: r.status === 'success' ? r.pdfJobId ?? null : this.compile.pdfJobId,
+          reviewPreview: !!r.reviewPreview,
+          pdfReviewPreview: r.status === 'success' ? !!r.reviewPreview : this.compile.pdfReviewPreview,
           logUrl: r.logUrl || '',
           jobId: r.jobId,
           durationMs: r.durationMs || 0,
@@ -722,7 +758,7 @@ const editorOptions = {
         };
         if (r.status === 'success') {
           this.pdfStamp++;
-          this.versionsStamp++;
+          if (!r.reviewPreview) this.versionsStamp++;
         }
         this.loadStats();
         if (this.rightTab === 'log') this.loadLog();
@@ -744,10 +780,11 @@ const editorOptions = {
         if (!this.isCurrentProject(projectId, projectVersion) || this.pdfStamp !== pdfStamp
             || (!refresh && this.compile.pdfUrl) || !r?.pdfUrl) return;
         if (refresh) {
-          // A draft-only compile never publishes a job. Preserve diagnostics
-          // from a newer failed job and leave an in-flight local build alone.
+          // Published job numbers are independent of isolated review builds.
+          // A poll must never replace the current review PDF or its errors.
           const id = r.pdfJobId;
-          if (!Number.isSafeInteger(id) || this.compile.status === 'running' ||
+          if (this.compile.reviewPreview || this.compile.pdfReviewPreview ||
+              !Number.isSafeInteger(id) || this.compile.status === 'running' ||
               id <= (this.compile.jobId || 0) || id <= (Number(this.compile.pdfJobId) || 0)) return;
           this.compile = { status: 'success', jobId: id, pdfJobId: id, pdfUrl: r.pdfUrl,
             engine: '', texVersion: '', durationMs: 0, errors: [], warnings: [],
@@ -825,7 +862,7 @@ const editorOptions = {
       if (cs?.id != null) notificationsFor(this).ids.add(String(cs.id));
       return this.loadPendingChangesets();
     },
-    async loadPendingChangesets({ mutation = null } = {}) {
+    async loadPendingChangesets({ mutation = null, notifyMcp = false } = {}) {
       const { projectId, projectVersion } = this;
       if (!projectId) return false;
       const notifications = notificationsFor(this);
@@ -836,6 +873,13 @@ const editorOptions = {
         const r = await api.get(`/api/projects/${projectId}/changesets?status=pending`, { cache: 'no-store' });
         if (!this.isCurrentProject(projectId, projectVersion) || request !== this.pendingRequest) return false;
         this._applyPendingChangesets(r.changesets || []);
+        if (notifyMcp) {
+          // A focus refresh may already have loaded the proposal. Only MCP
+          // polls consume its notification, once per proposal, like agent SSE.
+          const ids = new Set(this.pendingChangesets.filter(isMcpProposal).map(cs => String(cs.id)));
+          for (const id of ids) if (!notifications.mcpIds?.has(id)) notifications.ids.add(id);
+          notifications.mcpIds = ids;
+        }
       } catch { return false; /* 刷新失败时保留现有审阅 */ }
       if (!this.reviewBusy) this._autoReviewNotifications(notifications);
       return true;
@@ -881,6 +925,15 @@ const editorOptions = {
     clearProposalReviewRequest() {
       this.proposalReviewRequest = null;
     },
+    _canAutoReviewMcp(id, path) {
+      if (this.reviewBusy || this.diffReview || notificationsFor(this).manualReview === this.reviewRequest
+          || this.editingLocked || this.viewMode !== 'code'
+          || this.activeFile !== path || this.reviewDrafts.has(path)) return false;
+      const file = desktopFiles.get(this.projectId, path);
+      if (file?.dirty || file?.saving) return false;
+      const group = groupPendingChangesetFiles(this.pendingChangesets).find(g => g.filePath === path);
+      return canReviewMcp(group) && group.mcpId === id;
+    },
     _autoReviewChangeset(cs) {
       // 未应用提案（如确认模式或任务中断后直接提交的待审方案）到达时自动展开合并更改栏。
       if (
@@ -888,6 +941,12 @@ const editorOptions = {
         cs.files?.some((f) => (!f.status || f.status === 'pending') && !changesetFileApplied(cs, f))
       ) {
         this.lastSubmittedProposalSeq++;
+      }
+      if (DESKTOP && this.activeFile && pendingMcpFile(cs, this.activeFile)) {
+        if (this._canAutoReviewMcp(cs.id, this.activeFile)) {
+          this.openDiffReview([cs.id], this.activeFile, false, true).catch(() => {});
+        }
+        return;
       }
       // agent 新一轮修改完成 → 自动进入/刷新当前打开文件的审阅(高亮实时出现,无需手动点审查)。
       // 关联该文件的全部待确认变更集:审阅完成后一次性清理,不留僵尸记录。
@@ -989,7 +1048,11 @@ const editorOptions = {
       const revision = expectedRevision ?? this.pendingChangesets.find(cs => String(cs.id) === String(id))?.proposalRevision ?? 0;
       const token = this._beginReviewMutation();
       if (!token) return false;
-      try { return await this._requestChangesetResolution(action, id, filePath, { ...options, expectedRevision: revision }); }
+      try {
+        const resolved = await this._requestChangesetResolution(action, id, filePath, { ...options, expectedRevision: revision });
+        if (resolved) token.action = action;
+        return resolved;
+      }
       finally { await this._endReviewMutation(token); }
     },
     acceptChangeset(id, filePath, expectedRevision, reviewedContentHash, { confirmDeletion = false, confirmFile = false } = {}) {
@@ -1026,6 +1089,7 @@ const editorOptions = {
           });
           if (!current()) return false;
           this._invalidateReviewReads();
+          token.action = 'apply';
           if (r.changeset) this.upsertChangeset(r.changeset);
         }
         await this.loadPendingChangesets({ mutation: token });
@@ -1047,10 +1111,10 @@ const editorOptions = {
       }
       return applied;
     },
-    async _reviewTextDecision(path, action, current, proposalId) {
+    async _reviewTextDecision(path, action, current, proposalId, signal) {
       const dr = this.diffReview;
       const observed = proposalId && dr?.proposalId === proposalId && dr.filePath === path ? dr.reviewProof : null;
-      const snapshot = await this._readDiffReview(path, current, undefined, proposalId);
+      const snapshot = await this._readDiffReview(path, current, signal, proposalId);
       if (!current()) return null;
       if (observed && (dr.stale || observed !== snapshot?.reviewProof)) {
         throw new Error(`${path} 已变化，请重新核对待审内容。`);
@@ -1060,7 +1124,7 @@ const editorOptions = {
         const hunks = snapshot?.pending && !snapshot.deleted ? snapshotHunks(snapshot.base ?? '', snapshot.current) : [];
         this._checkReviewDraft(path, snapshot && { ...snapshot, hunks });
         if (this.reviewDrafts.get(path)?.stale) throw new Error(`${path} 已变化，请先处理旧版审阅草稿。`);
-        if (action === 'accept') return { filePath: path, revision: snapshot.revision, current: snapshot.current,
+        if (action === 'accept' || action === 'preview') return { filePath: path, revision: snapshot.revision, current: snapshot.current,
           reviewProof: snapshot.reviewProof, edits: reviewEdits(hunks, draft.edits) };
       }
       if (!snapshot?.pending) return null;
@@ -1111,6 +1175,7 @@ const editorOptions = {
           this._syncReviewConflict(result.results || []);
           return false;
         }
+        token.action = action;
         for (const item of plan.items) this._recordFileDecision(action, item);
         for (const { filePath, id } of result.proposalResults || []) {
           if (this.reviewDrafts.get(filePath)?.proposalId === id) this._setReviewDraft(filePath, null);
@@ -1123,6 +1188,7 @@ const editorOptions = {
         for (const item of result.results || []) {
           if (item.resolved) this._setReviewDraft(item.filePath, null);
           if (!item.pending && item.filePath === this.diffReview?.filePath) this.closeDiffReview();
+          if (item.resolved && item.deleted) this.closeFile(item.filePath);
         }
         if (DESKTOP) await desktopFiles.refresh(projectId);
         if (!current()) return false;
