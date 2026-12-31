@@ -101,6 +101,11 @@ export function taskContext(task, snapshot, { scope, currentFile, cursor }) {
   const header = {
     taskId, scope, intent, project, permissions, contextVersion,
     ...(extended && { currentFile }), pendingFiles: task.changesetBuffer.length,
+    ...(task.reviewBase?.inherited.size && {
+      continuedFiles: [...task.reviewBase.inherited.keys()],
+      draftSource: '已接续上轮待审稿，默认读取和编译均使用该稿。' +
+        (intent === 'repair' ? '可以直接继续修改。取消本轮会保留上轮稿件。' : ''),
+    }),
     goal, chineseAlignment,
   };
   // An older plugin has no cursor argument. Preserve its full arrays.

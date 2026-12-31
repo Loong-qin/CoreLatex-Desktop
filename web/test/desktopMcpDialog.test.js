@@ -291,6 +291,22 @@ it('shows summaries as text and only routes pending files from the matching manu
   expect(post).not.toHaveBeenCalled();
 });
 
+it('routes only this round’s still-pending files across existing and newly added proposals', async () => {
+  await openTasks([], [{ ...task, state: 'review_ready', proposalId: 5, endedAt: Date.now(), proposalFiles: [
+    { id: 5, path: 'main.tex' }, { id: 6, path: 'figure.pdf' }, { id: 5, path: 'done.tex' }, { id: 4, path: 'other.tex' },
+  ] }]);
+  const pending = filePath => ({ filePath, status: 'pending' });
+  const proposal = { status: 'pending', externalAgent: 'CoreLatex MCP', manualOnly: true };
+  editor.pendingChangesets = [
+    { id: 5, manualOnly: true, status: 'pending', files: [pending('main.tex'), pending('unchanged.tex'), { filePath: 'done.tex', status: 'accepted' }] },
+    { ...proposal, id: 6, files: [pending('figure.pdf'), pending('other.tex')] },
+  ];
+  await tick();
+  expect([...document.querySelectorAll('.review-link')].map(el => el.textContent.trim())).toEqual(['审阅 main.tex', '审阅 figure.pdf']);
+  await click(button('审阅 figure.pdf'));
+  expect(editor.proposalReviewRequest).toMatchObject({ filePath: 'figure.pdf' });
+});
+
 it('signals a new terminal state until its result is opened and never repeats it on later polls', async () => {
   await openTasks([task]);
   await click(button('关闭'));

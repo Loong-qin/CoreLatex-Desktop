@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import { requireProjectAccess } from '../../access.js';
 import { flushProjectRooms } from '../../collab.js';
-import { projectDir as configuredProjectDir } from '../../config.js';
+import { DESKTOP, projectDir as configuredProjectDir } from '../../config.js';
 import { safeJoin, HttpError, isUtf8Text } from '../../util.js';
 import { projectAssetTarget, readDeletionTarget } from './deletePolicy.js';
 import { fileReviewKind, rowReviewKind } from './fileReview.js';
 import { applyChangeset, createChangeset, filterMeaningfulChanges, pendingChangesetState, revisePendingChangeset } from './changesets.js';
+import { loadReviewDraft, prepareReviewFiles, publishReviewDraft, reviewFingerprint, checkReviewBase } from './reviewDraft.js';
 
 const clone = value => structuredClone(value);
 const RECOVERABLE = new Set(['DRAFT_DISK_CONFLICT', 'DRAFT_REVIEW_CONFLICT']);
@@ -22,16 +23,34 @@ export function openAgentDraft(ctx) {
   const authorize = (write = false) => {
     const activeUser = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
     if (!activeUser || activeUser.status !== 'active') throw new HttpError(403, '账号已被禁用或删除，无法继续草稿');
-    requireProjectAccess(activeUser, project.public_id, { write });
+    const { access } = requireProjectAccess(activeUser, project.public_id, { write });
     if (!db.prepare('SELECT id FROM chats WHERE id=? AND project_id=? AND user_id=?').get(chatId, project.id, user.id))
       throw new HttpError(403, '无法访问此会话的草稿');
+    return access;
   };
   ctx.signal?.throwIfAborted();
-  authorize();
+  const access = authorize();
   let row = db.prepare("SELECT * FROM agent_drafts WHERE project_id=? AND chat_id=? AND user_id=? AND state='active'")
     .get(project.id, chatId, user.id);
   const recoveries = [];
   let files = [], resumed = false;
+  // Published drafts belong to the project. Only the current chat's
+  // unpublished checkpoint can replace this snapshot during recovery.
+  const shared = DESKTOP && access === 'owner' ? loadReviewDraft(db, project, null) : null;
+  const base = shared?.reviewBase;
+  const sharedKey = reviewFingerprint(base);
+  const hasPending = !!base?.inherited.size;
+  function resumeFiles() {
+    const saved = row ? JSON.parse(row.files_json) : [];
+    if (row?.shared_review) {
+      if (row.shared_review !== sharedKey)
+        throw conflict('检查点对应的待审版本已更新', 'DRAFT_REVIEW_CONFLICT');
+      return saved;
+    }
+    if (!hasPending) return saved;
+    if (saved.some(file => base.inherited.has(file.path))) throw conflict('会话草稿与项目待审稿包含同一文件', 'DRAFT_REVIEW_CONFLICT');
+    return [...saved, ...shared.changesetBuffer];
+  }
   const proposalState = () => {
     const state = pendingChangesetState(row.changeset_id);
     if (state.cs.project_id !== project.id || state.cs.chat_id !== chatId)
@@ -72,6 +91,7 @@ export function openAgentDraft(ctx) {
       // snapshots must never be silently adopted again on the following turn.
       const candidates = db.prepare(`SELECT DISTINCT c.id FROM changesets c JOIN changeset_files f ON f.changeset_id=c.id
         WHERE c.project_id=? AND c.chat_id=? AND c.status='pending' AND f.status='pending' AND f.applied=0
+          ${DESKTOP ? 'AND c.manual_only=0' : ''}
           AND NOT EXISTS (SELECT 1 FROM agent_drafts d WHERE d.changeset_id=c.id)
         ORDER BY c.id`).all(project.id, chatId);
       if (candidates.length > 1) throw conflict('本会话有多个未应用提案，无法确定要接续的草稿');
@@ -127,7 +147,8 @@ export function openAgentDraft(ctx) {
     if (row) {
       const current = db.prepare("SELECT * FROM agent_drafts WHERE id=? AND state='active'").get(row.id);
       if (!current || current.version !== row.version || current.published_version !== row.published_version ||
-          current.changeset_id !== row.changeset_id || current.review_fingerprint !== row.review_fingerprint)
+          current.changeset_id !== row.changeset_id || current.review_fingerprint !== row.review_fingerprint ||
+          current.shared_review !== row.shared_review)
         throw conflict('另一个执行已更新此草稿版本或发布状态');
       if (row.changeset_id) {
         const state = proposalState();
@@ -137,15 +158,16 @@ export function openAgentDraft(ctx) {
     }
     if (!row && db.prepare("SELECT id FROM agent_drafts WHERE project_id=? AND chat_id=? AND user_id=? AND state='active'")
       .get(project.id, chatId, user.id)) throw conflict('另一个执行已建立当前会话草稿');
+    checkReviewBase(db, project, base);
     flushProjectRooms(project.id, { strict: true });
     validateFiles(files, allowDiskChanges);
   }
   function assertCurrent() { authorize(); assertCheckpoint(); }
   try {
     selectDraft();
-    files = row ? JSON.parse(row.files_json) : [];
+    files = resumeFiles();
     assertCurrent();
-    resumed = Boolean(row && files.length);
+    resumed = Boolean(hasPending || (row && files.length));
   } catch (error) {
     // Archival recovery is a startup decision only. Active handles retain
     // ownership/review checks; an explicit hash-checked rebase is separate.
@@ -156,14 +178,18 @@ export function openAgentDraft(ctx) {
     db.transaction(() => { ctx.signal?.throwIfAborted(); authorize(true); transitionRow('conflicted'); })();
     recoveries.push({ id: row.id, version: row.version, changesetId: row.changeset_id ?? null,
       reason: error.reason, paths: error.paths.length ? [...error.paths] : retained.map(file => file.path) });
-    row = null; files = [];
+    row = null; files = resumeFiles();
+    resumed = hasPending;
     // Recheck concurrent ownership, but never adopt another proposal on this
     // turn: the new instruction starts from the current project files.
     assertCurrent();
   }
   ctx.changesetBuffer.splice(0, ctx.changesetBuffer.length, ...clone(files));
+  if (hasPending) ctx.agentConfig = { ...ctx.agentConfig, confirmBeforeApply: true };
+  const active = base?.inherited.get(ctx.currentFile);
+  if (active) ctx.currentContent = active.encoding === 'base64' ? '' : active.before ?? '';
   const api = {
-    resumed, recoveries: clone(recoveries),
+    resumed, shared: hasPending, recoveries: clone(recoveries),
     get id() { return row?.id ?? null; },
     get version() { return row?.version ?? 0; },
     assertCurrent,
@@ -187,14 +213,14 @@ export function openAgentDraft(ctx) {
         // cannot release an earlier checkpoint or an edit to a resumed draft.
         const requiresConfirmation = Number(resumed || !!row?.requires_confirmation || ctx.agentConfig?.confirmBeforeApply === true);
         if (!row) {
-          const result = db.prepare('INSERT INTO agent_drafts(project_id,chat_id,user_id,version,files_json,requires_confirmation) VALUES(?,?,?,1,?,?)')
-            .run(project.id, chatId, user.id, nextJson, requiresConfirmation);
+          const result = db.prepare('INSERT INTO agent_drafts(project_id,chat_id,user_id,version,files_json,requires_confirmation,shared_review) VALUES(?,?,?,1,?,?,?)')
+            .run(project.id, chatId, user.id, nextJson, requiresConfirmation, sharedKey);
           savedRow = db.prepare('SELECT * FROM agent_drafts WHERE id=?').get(Number(result.lastInsertRowid));
         } else {
-          const updated = db.prepare("UPDATE agent_drafts SET files_json=?,requires_confirmation=?,version=version+1,updated_at=datetime('now') WHERE id=? AND version=? AND state='active'")
-            .run(nextJson, requiresConfirmation, row.id, row.version);
+          const updated = db.prepare("UPDATE agent_drafts SET files_json=?,requires_confirmation=?,shared_review=?,version=version+1,updated_at=datetime('now') WHERE id=? AND version=? AND state='active'")
+            .run(nextJson, requiresConfirmation, sharedKey, row.id, row.version);
           if (updated.changes !== 1) throw conflict('草稿版本已变化');
-          savedRow = { ...row, files_json: nextJson, requires_confirmation: requiresConfirmation, version: row.version + 1 };
+          savedRow = { ...row, files_json: nextJson, requires_confirmation: requiresConfirmation, shared_review: sharedKey, version: row.version + 1 };
         }
       })();
       row = savedRow;
@@ -207,6 +233,7 @@ export function openAgentDraft(ctx) {
     preserveCheckpoint: () => publishCheckpoint(true),
   };
   function publishCheckpoint(preserveOnly = false) {
+    if (row?.state === 'closed') return { id: row.changeset_id, changed: false };
     // Publishing an already saved proposal does not write manuscript bytes.
     // Application checks the current files and merges or returns it for review.
     const check = preserveOnly ? () => assertCheckpoint(true) : assertCurrent;
@@ -216,16 +243,25 @@ export function openAgentDraft(ctx) {
     let result, savedRow;
     db.transaction(() => {
       check();
+      // Once published the review is the sole source of truth. The chat
+      // checkpoint is closed atomically, so it cannot replay a stale copy.
+      if (base && (hasPending || row.requires_confirmation)) {
+        result = publishReviewDraft(db, project, prepareReviewFiles(files, base), base, { userId: user.id, chatId });
+        db.prepare(`UPDATE agent_drafts SET changeset_id=?,published_version=version,state='closed',
+          files_json='[]',shared_review=NULL WHERE id=? AND version=?`).run(result.id, row.id, row.version);
+        savedRow = { ...row, changeset_id: result.id, published_version: row.version, state: 'closed' };
+        return;
+      }
       result = row.changeset_id
         ? revisePendingChangeset({ id: row.changeset_id, projectId: project.id, chatId, files, fingerprint: row.review_fingerprint })
         : createChangeset({ projectId: project.id, chatId, files });
       const fingerprint = result.id ? pendingChangesetState(result.id).fingerprint : null;
-      db.prepare("UPDATE agent_drafts SET changeset_id=?,review_fingerprint=?,published_version=version,state=? WHERE id=? AND version=?")
-        .run(result.id, fingerprint, files.length ? 'active' : 'closed', row.id, row.version);
+      db.prepare(`UPDATE agent_drafts SET changeset_id=?,review_fingerprint=?,published_version=version,state=?
+        WHERE id=? AND version=?`).run(result.id, fingerprint, files.length ? 'active' : 'closed', row.id, row.version);
       savedRow = { ...row, changeset_id: result.id, review_fingerprint: fingerprint, published_version: row.version };
     })();
     row = savedRow;
-    return { ...result, changed: true, draftId: api.id, version: api.version };
+    return { ...result, changed: result.ids?.length !== 0, draftId: api.id, version: api.version };
   }
   ctx.assertDraftCurrent = assertCurrent;
   ctx.assertDraftReadable = () => { authorize(); assertCheckpoint(true); };
@@ -271,7 +307,7 @@ export function publishInterruptedDrafts(db) {
           publishedCount++;
           // Older versions did not record the mode, but a linked pending
           // proposal already required review before this interrupted revision.
-          if (row.changeset_id != null || row.requires_confirmation) continue;
+          if (draft.shared || row.changeset_id != null || row.requires_confirmation) continue;
           try {
             const settings = db.prepare('SELECT agent_config FROM settings WHERE user_id = ?').get(user.id);
             const agentConfig = settings?.agent_config ? JSON.parse(settings.agent_config) : {};

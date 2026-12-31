@@ -7,7 +7,11 @@ const emit = defineEmits(['open', 'resolve']);
 const store = useEditorStore();
 const deletion = computed(() => props.item.kind === 'delete');
 const draft = computed(() => store.reviewDrafts.get(props.item.filePath));
-const locked = computed(() => props.busy || store.editingLocked || (!props.item.kind && draft.value?.stale));
+const locked = computed(() => {
+  const dr = store.diffReview;
+  const syncing = dr?.proposalId && dr.filePath === props.item.filePath && store.diffReviewSyncing;
+  return props.busy || store.editingLocked || (!props.item.kind && (draft.value?.stale || syncing));
+});
 
 function decide(action, event) {
   // 第一条提交后下一条可能移到同一位置，忽略双击的第二次点击。

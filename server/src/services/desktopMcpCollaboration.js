@@ -1,4 +1,5 @@
 import { recordAiUsage } from '../quotas.js';
+import { reviewRoundChanges } from './agent/reviewDraft.js';
 import { HttpError } from '../util.js';
 import { getActiveStylePresets } from './stylePresets.js';
 import { activeStylePrompt } from './agent/manuscriptStyle.js';
@@ -75,7 +76,7 @@ function createGraph(task, settings, grant) {
     collaborationUserRequest: task.goal + task.answers.map(({ answer }) => '\n\n用户回答：' + answer).join(''),
     questionAnswers: task.answers,
     get collaborationRevision() { return task.version; },
-    get changedPaths() { return task.changesetBuffer.map(f => f.path); },
+    get changedPaths() { return reviewRoundChanges(task).paths; },
     goalVersion: task.answers.length, allToolCalls: [], activeSpecialists: new Set(),
     specialistEventsOpen: false, activity: text => grant.reportProgress(project, task.taskId, redactor.redactText(text)),
   };

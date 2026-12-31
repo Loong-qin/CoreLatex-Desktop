@@ -8,7 +8,9 @@ CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项�
 
 **Windows 10 / 11 x64**　[下载安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe)　·　[发行说明与 SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest)
 
-**[1.7.1 更新说明](./CHANGELOG.md)**　MCP 授权窗口已精简。更改权限时用「更新授权」，只需更换连接凭据时用「重置配置」。升级保留已有授权，独立插件仍为 [CoreLatex MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0)。[下载 1.7.1 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.7.1/CoreLatex-Setup-x64.exe)。
+**[1.8.0 更新说明](./CHANGELOG.md)**　MCP 和内置 CoreAgent 可以接着同一份待审稿多轮修改。点「编译」预览最新内容，在「合并更改」中统一审阅。已安装 [MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0) 的客户端无需重装。[下载 1.8.0 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.8.0/CoreLatex-Setup-x64.exe)。
+
+**[1.7.1 更新说明](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.7.1)**　MCP 授权窗口已精简。更改权限时用「更新授权」，只需更换连接凭据时用「重置配置」。
 
 **[1.7.0 更新说明](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.7.0)**　智能体可按需启动桌面版，从首页搜索并打开项目，导出 ZIP 或下载 PDF。详见[项目管理与下载指南](desktop/Windows.md#项目管理与下载)。
 
@@ -133,11 +135,11 @@ CoreAgent 可以编写 TikZ 插图，也可以用 Python、NumPy、Pandas 和 Ma
 
 ### 审阅 AI 改稿
 
-默认情况下，任务完成后改动会写入项目，显示「已应用，待审阅」。在「合并更改」点「审查」，用左右箭头切换修改位置，点「保留此修改」或「撤销此修改」。全部核对后也可一次保留或撤销。
+内置 CoreAgent 和外部 MCP 的改稿都在「合并更改」中审阅。点正文文件旁的「审查」会定位到第一处修改。如果修改已经高亮，直接用左右箭头切换位置，逐处选择「保留此修改」或「撤销此修改」。
 
 可以直接在绿色行里改字、换行或粘贴，红色原文和未改动的行只读。手改内容先暂存在本机，按 Ctrl+Z 可撤回输入。点「编译」或按 Ctrl+S 即可预览手改效果。「保留此修改」将这一处的手改写入正文。「撤销此修改」会连同手改一起撤销，恢复 AI 改动前的原文。需要编辑其他段落时，点「退出审阅」。如果文件版本变化，可下载旧草稿核对。
 
-如果希望先看差异再写入，在发出任务前开启「修改需确认后应用」。此时点「审查提案」即可先看差异。选择「逐条审查」会先应用提案，再进入逐处审阅。
+CoreAgent 默认先将修改写入项目，显示「已应用，待审阅」。如需先看差异再写入，请开启「修改需确认后应用」。此时 CoreAgent 和 MCP 共用一份待审稿。在「合并更改」中点「审查」即可逐处编辑、保留或撤销，只有保留或应用的内容才会写入正文。
 
 **工作区与正式项目分开处理。** CoreAgent 可以直接在 `_workspace/` 新建、修改或清理临时文件。请将要保留的原始资料放在正式项目中。脚本仍在隔离副本中执行，脚本删除的文件不会自动同步。
 
@@ -154,7 +156,7 @@ CoreAgent 可以编写 TikZ 插图，也可以用 Python、NumPy、Pandas 和 Ma
 1. 将[自动安装提示词](https://github.com/Loong-qin/CoreLatex-MCP#让智能体自动安装最新版)交给自己的智能体。它可以为 Codex、Cursor、Claude Code 或 Claude Desktop 安装、注册并验证插件。
 2. 打开论文，进入「MCP 插件 → 授权与接入 → 自动跟随」，选择「只读」或「修复」并点击「开启自动跟随」。只读可以查阅文件并试编译。修复还允许改动草稿及补齐核实缺失的 TeX 宏包。自动安装的客户端无需复制配置。
 3. 在外部智能体输入 `用 CoreLatex 修复编译错误，保留数据和表格风格，检查第一页并提交审核`。打开「MCP 插件 → 任务」可以看当前操作和最近结果、回答问题、停止单项任务或进入审阅。
-4. 提交后可直接点「编译」或按 Ctrl+S，在右侧查看待审稿。当前文件的修改会在空闲的源码编辑器里自动高亮，也可以从「合并更改」进入「逐条审查」。绿色内容可编辑，只有保留的内容才写入原稿。附件与删除按文件确认。已提交的修改在断开后仍可审阅，未提交的项目草稿随连接结束而丢弃。
+4. 送审后，点顶栏「编译」或按 Ctrl+S，在右侧查看待审稿。源码编辑器空闲时会自动高亮当前文件的修改。也可以从「合并更改」进入[逐处审阅](#审阅-ai-改稿)。附件和删除按文件确认。断开连接后仍可审阅已提交的修改，未提交的项目草稿会丢弃。
 
 **指令入口**　Codex 可输入 `$corelatex` 并附上任务，斜杠菜单显示技能时也可选择 `/corelatex`。Cursor 和 Claude Code 可使用 `/corelatex`。其他客户端可选 MCP 提示 `corelatex` 或直接说“用 CoreLatex”。详见 [Windows 指令说明](desktop/Windows.md#用-corelatex-发起任务)。
 
@@ -162,9 +164,11 @@ CoreAgent 可以编写 TikZ 插图，也可以用 Python、NumPy、Pandas 和 Ma
 
 > `$corelatex 查找名称含“2-2”的项目。如果只有一个匹配，打开它并下载正式 PDF 和项目 ZIP，告诉我保存路径。`
 
-**待审稿与提交快照。** 顶栏「编译」使用当前正文、尚未应用的提案和有效的手改草稿，包含新增文件、附件替换和待删除项。涉及未写入的内容时，桌面版在副本中编译，右侧标注「待审稿」，正式 PDF 和版本历史保持不变。保留或撤销后，正在查看的待审预览会随决定更新。「草稿 PDF」始终显示 MCP 提交时的快照。
+**继续改稿。** 送审后无需先批准。可以换到 CoreAgent 的新会话，或用同一 MCP 授权接着修改。即使 CoreAgent 默认自动应用，接手续改时也会保持待审。同一文件只显示一份累计差异。
 
-**完整工具可选开启。** 桌面版 1.7.1 搭配 CoreLatex MCP 0.7.0，可按需查看当前源码选区、光标、未保存的上下文和 PDF 当前页。「修复」模式还能[仅修改选中片段](https://github.com/Loong-qin/CoreLatex-MCP#让智能体操作选中的文字)，或让智能体[导入本机 PDF 或图片](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)、修改引用、试编译并一起送审。附件和正文可分别审核。已有授权保持原范围。扩展后可按设置使用工作区、项目记忆、技能、联网查询和协作。工作区、记忆和依赖操作立即生效。脚本沿用桌面端隔离与执行设置。使用内置多智能体协作会消耗已配置模型的额度。详见 [Windows 使用说明](desktop/Windows.md)。
+**预览待审稿。** 顶栏「编译」使用当前正文、待审修改和有效的手改草稿，包括新增文件、附件替换和待删除项。涉及尚未写入的内容时，桌面版会在副本中编译，右侧标注「待审稿」。预览不会批准修改，也不会覆盖正式 PDF 或创建版本。保留或撤销后，待审预览会随之更新。
+
+**完整工具可选开启。** 桌面版 1.8.0 搭配 CoreLatex MCP 0.7.0，可按需查看当前源码选区、光标、未保存的上下文和 PDF 当前页。「修复」模式还能[仅修改选中片段](https://github.com/Loong-qin/CoreLatex-MCP#让智能体操作选中的文字)，或让智能体[导入本机 PDF 或图片](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)、修改引用、试编译并一起送审。附件和正文可分别审核。已有授权保持原范围。扩展后可按设置使用工作区、项目记忆、技能、联网查询和协作。工作区、记忆和依赖操作立即生效。脚本沿用桌面端隔离与执行设置。使用内置多智能体协作会消耗已配置模型的额度。详见 [Windows 使用说明](desktop/Windows.md)。
 
 **修改已有授权**　先结束进行中的任务。更改权限时使用「更新授权」，只需更换凭据时使用「重置配置」。更新、重置和撤销均需确认，会断开连接并使旧配置失效。手动接入的客户端需要替换配置。
 

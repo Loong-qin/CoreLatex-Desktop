@@ -52,11 +52,12 @@ test('paired MCP stdio, desktop only grants, task guards and native review', {
   process.env.CORELATEX_DESKTOP = '1';
   process.env.CORELATEX_RUNTIME_DIR = runtime;
   process.env.CORELATEX_DATA_DIR = data;
+  process.env.CORELATEX_MCP_PROFILE_DIR = path.join(data, 'profile');
   const { desktopSession } = await import('../src/desktop.js');
   const { startServer } = await import('../src/index.js');
   const { getDb, resetDb } = await import('../src/db.js');
   const { projectDir } = await import('../src/config.js');
-  const { acceptChangeset, getChangeset, getFileDiff } = await import('../src/services/agent/changesets.js');
+  const { acceptChangeset, getChangeset, getFileDiff, listChangesets } = await import('../src/services/agent/changesets.js');
   const session = desktopSession(), children = [];
   const db = getDb();
   const id = db.prepare("INSERT INTO projects (name,owner_id,public_id,tex_version) VALUES ('论文',?,'paper','system')").run(session.user.id).lastInsertRowid;
@@ -170,19 +171,90 @@ test('paired MCP stdio, desktop only grants, task guards and native review', {
     assert.equal(reviewed.state,'review_ready');
     assert.equal((await call('finish_task',summary)).proposal.id, reviewed.proposal.id);
     const { id: proposalId } = reviewed.proposal;
-    const url = '/proposals/' + proposalId + '/pdf';
-    const pdf = await api('GET',undefined,url);
-    assert.equal(pdf.status,200);
-    assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0,5).toString(),'%PDF-');
+    // Exercise the same review compile and PDF as the editor. Each build
+    // renders the current review, not a copy from a particular MCP task.
+    async function preview(pageCount) {
+      const base = 'http://127.0.0.1:' + server.address().port;
+      const headers = { 'X-CoreLatex-Window': session.key, 'Content-Type': 'application/json' };
+      const response = await fetch(base + '/api/projects/paper/compile', { headers, method: 'POST', body: '{}' });
+      const job = await response.json();
+      assert.equal(job.status, 'success', JSON.stringify(job.errors));
+      assert.equal(job.reviewPreview, true);
+      const pdf = await fetch(base + job.pdfUrl, { headers });
+      assert.equal(pdf.status, 200);
+      assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
+      const log = await (await fetch(base + job.logUrl, { headers })).text();
+      const output = /Output written on [^\n]+\((\d+) pages?[,)]/.exec(log);
+      assert.equal(Number(output?.[1]), pageCount, log.slice(-600));
+    }
+    await preview(1);
     assert.equal(fs.readFileSync(file,'utf8'),paper);
     const cs = getChangeset(proposalId);
     assert.equal(cs.externalAgent,'CoreLatex MCP');
     const diff = getFileDiff(proposalId, 'main.tex');
     acceptChangeset(proposalId,'main.tex',diff.proposalRevision,diff.reviewedContentHash);
     assert.equal(fs.readFileSync(file,'utf8'),paper.replace('Before','After'));
-    assert.equal((await api('GET',undefined,url)).status,404);
+    assert.equal(fs.existsSync(path.join(data, 'mcp-previews')), false);
     assert.equal((await call('task_status',{taskId})).state,'accepted');
     t.diagnostic('Verified PDF, stale input rejection, deferred review and author acceptance.');
+
+    await t.test('a new repair task can revise an unapproved draft without publishing either round', async () => {
+      const main = { path: 'main.tex' };
+      const original = fs.readFileSync(file, 'utf8');
+      const draft = original.replace('After', 'First pass');
+      const secondPage = 'First pass\n\\newpage\nSecond pass';
+      const first = await call('connect_task', repair);
+      const { version } = await call('read_file', main);
+      await call('edit_draft', { ...main, version, search: 'After', replace: 'First pass' });
+      assert.equal((await call('compile_and_preview')).status, 'succeeded');
+      const { state, proposal } = await call('finish_task', summary);
+      assert.equal(state, 'review_ready');
+      const before = getFileDiff(proposal.id, main.path);
+      assert.equal(before.after, draft);
+      await preview(1);
+
+      // A separate stdio client must resume the persisted draft, including after a discarded attempt.
+      const next = await client(config, children);
+      await next('connect_task', repair);
+      const pending = await next('read_file', main);
+      assert.equal(pending.content, draft);
+      assert.notEqual(pending.version, version);
+      assert.equal((await next('finish_task', { summary: '无需调整' })).state, 'completed');
+      assert.deepEqual(getFileDiff(proposal.id, main.path), before);
+
+      await next('connect_task', repair);
+      const abandoned = await next('read_file', main);
+      await next('edit_draft', { ...main, version: abandoned.version, search: 'First pass', replace: 'Abandoned' });
+      assert.equal((await next('discard_task')).state, 'discarded');
+      assert.deepEqual(getFileDiff(proposal.id, main.path), before);
+      await preview(1);
+      assert.equal(fs.readFileSync(file, 'utf8'), original);
+
+      const second = await next('connect_task', repair);
+      assert.notEqual(second.taskId, first.taskId);
+      const current = await next('read_file', main);
+      assert.equal(current.content, draft);
+      await next('edit_draft', { ...main, version: current.version, search: 'First pass', replace: secondPage });
+      await next('finish_task', summary, /COMPILE_REQUIRED/);
+      const build = await next('compile_and_preview', pages ? { pages: '2' } : {});
+      assert.equal(build.status, 'succeeded', JSON.stringify(build).slice(0, 500));
+      if (pages) assert.equal(build.imageCount, 1);
+      const updated = await next('finish_task', summary);
+      assert.equal(updated.state, 'review_ready');
+      assert.equal(updated.proposal.id, proposal.id);
+      assert.deepEqual(listChangesets(id).map(cs => cs.files.map(f => f.filePath)), [[main.path]]);
+      await preview(2);
+      const latest = getFileDiff(proposal.id, main.path);
+      assert.ok(latest.proposalRevision > before.proposalRevision);
+      assert.equal(latest.before, original);
+      assert.equal(latest.after, original.replace('After', secondPage));
+      assert.throws(() => acceptChangeset(proposal.id, main.path, before.proposalRevision, before.reviewedContentHash), { status: 409 });
+      assert.equal(fs.readFileSync(file, 'utf8'), original);
+      assert.equal((await next('task_status', { taskId: first.taskId })).state, 'review_ready');
+      acceptChangeset(proposal.id, main.path, latest.proposalRevision, latest.reviewedContentHash);
+      assert.equal(fs.readFileSync(file, 'utf8'), latest.after);
+      for (const { taskId } of [first, second]) assert.equal((await next('task_status', { taskId })).state, 'accepted');
+    });
   } else t.diagnostic('Optional TeX fixtures not installed. Only project and authorization tests ran.');
   await api('DELETE');
   assert.equal((await (await api()).json()).enabled,false);

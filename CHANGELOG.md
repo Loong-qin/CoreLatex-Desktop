@@ -1,5 +1,21 @@
 # CoreLatex Desktop 版本更新说明
 
+## v1.8.0（2026-12-31）
+
+[下载 Windows x64 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.8.0/CoreLatex-Setup-x64.exe) · [发行说明与校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.8.0)
+
+### 待审稿可以连续修改
+
+例如，MCP 插入表格后，可以直接让它“只保留均值，重新编译”，也可以换到内置 CoreAgent 的新会话继续调整。无需先批准上一轮。开启「修改需确认后应用」后，CoreAgent 提交的待审稿也能交给 MCP 继续修改。
+
+### 统一审阅和编译预览
+
+- 点顶栏「编译」即可查看最新待审稿。预览包含待审附件和有效的手动编辑，不会覆盖正式 PDF。
+- 在「合并更改」中点「审查」，逐处保留或撤销。同一文件只显示一份累计差异。附件和删除仍按文件确认。
+- 接手待审稿时，CoreAgent 会保持先审后写。已保留的内容留在正文，已撤销的修改不会随旧稿恢复。若其他任务更新了稿件，过期的确认操作不会覆盖新稿。
+
+升级前请先结束正在进行的任务。升级保留已提交的待审稿和已有授权。使用 [CoreLatex MCP 0.7.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.7.0) 的客户端无需重装。详见 [Windows 使用指南](desktop/Windows.md#审阅-ai-修改)。
+
 ## v1.7.1（2026-12-31）
 
 [下载 Windows x64 安装程序](https://github.com/Loong-qin/CoreLatex-Desktop/releases/download/v1.7.1/CoreLatex-Setup-x64.exe) · [发行说明与校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/tag/v1.7.1)

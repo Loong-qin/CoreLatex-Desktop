@@ -2,21 +2,21 @@ import { DESKTOP } from './platform.js';
 
 export const fileReviewKind = file => file?.deletion ? 'delete' : file?.fileReview;
 export const fileReviewLabel = kind => ({ add: '新增', replace: '替换', delete: '删除' })[kind] || '文件变更';
-export const requiresManualReview = cs => !!(cs?.manualOnly || cs?.externalAgent);
-export const isMcpProposal = cs => cs?.externalAgent === 'CoreLatex MCP' && !!cs.manualOnly;
-export const canReviewMcp = g => DESKTOP && !!g?.mcpId && g.changesetIds.length === 1 && !g.binary && !g.fileReviews.length;
+export const requiresManualReview = cs => !!cs?.manualOnly;
+export const canReviewProposalInline = g => DESKTOP && !!g?.manualOnly && g.changesetIds.length === 1 && !g.binary && !g.fileReviews.length;
+export const hasLiveReview = compile => compile.reviewPreview || compile.pdfReviewPreview || compile.status === 'running';
 
 // A live preview follows all decisions, including a complete rejection.
-// Without a preview, keep the existing automatic build when an MCP proposal
+// Without a preview, keep the existing automatic build when a staged proposal
 // finishes with at least one retained edit, even after a restart.
 export function needsReviewCompile(compile, before, after, action) {
-  if (compile.reviewPreview || compile.pdfReviewPreview || compile.status === 'running') return true;
-  return before.some(cs => isMcpProposal(cs) && !after.some(next => next.id === cs.id) &&
+  if (hasLiveReview(compile)) return true;
+  return before.some(cs => requiresManualReview(cs) && !after.some(next => next.id === cs.id) &&
     (action === 'accept' || cs.files.some(file => file.status === 'accepted' || file.partiallyAccepted)));
 }
 
-export function pendingMcpFile(cs, filePath) {
-  return isMcpProposal(cs) && cs.status === 'pending' && cs.files?.some(f =>
+export function pendingProposalText(cs, filePath) {
+  return requiresManualReview(cs) && cs.status === 'pending' && cs.files?.find(f =>
     f.filePath === filePath && f.status === 'pending' && !f.binary && !fileReviewKind(f) && !changesetFileApplied(cs, f));
 }
 
@@ -27,23 +27,23 @@ export function matchesProposal(item, diff) {
 }
 
 // 只比较实际待审项。确认窗口打开或读取快照期间不把新收到的提案并入本次决定。
-export function reviewBatchKey(changesets) {
+export function reviewBatchKey(changesets, filePath) {
   return JSON.stringify(changesets.flatMap(cs => (cs.files || [])
-    .filter(f => f.status === 'pending')
-    .map(f => [cs.id, cs.proposalRevision ?? 0, f.filePath, fileReviewKind(f), f.applied ?? cs.applied])));
+    .filter(f => f.status === 'pending' && (!filePath || f.filePath === filePath))
+    .map(f => [cs.id, cs.proposalRevision ?? 0, f.filePath, f.reviewRevision, fileReviewKind(f), f.applied ?? cs.applied])));
 }
 
 // 已安装的附件也按整文件快照验证，不能当成可编辑的正文差异。
 export function changesetFileApplied(changeset, file) {
   if (fileReviewKind(file)) return false;
-  return file?.applied == null ? changeset.applied !== false : !!file.applied;
+  return !!(file?.applied ?? changeset.applied ?? !requiresManualReview(changeset));
 }
 
 function reviewEntry(cs, file) {
   const kind = fileReviewKind(file);
   return { id: cs.id, filePath: file.filePath, kind, proposalRevision: cs.proposalRevision ?? 0,
+    ...(file.reviewRevision != null && { reviewRevision: file.reviewRevision }),
     ...(cs.externalAgent && { externalAgent: cs.externalAgent }),
-    ...(isMcpProposal(cs) && { mcpId: cs.id }),
     applied: kind !== 'delete' && !!(file.applied ?? cs.applied), binary: !!file.binary,
     beforeBytes: file.beforeBytes, afterBytes: file.afterBytes };
 }
@@ -76,9 +76,7 @@ export function groupPendingChangesetFiles(changesets) {
         if (!g.externalAgents.includes(cs.externalAgent)) g.externalAgents.push(cs.externalAgent);
       }
       if (fileReviewKind(f)) {
-        const entry = reviewEntry(cs, f);
-        if (entry.mcpId) g.mcpId = entry.mcpId;
-        g.fileReviews.push(entry);
+        g.fileReviews.push(reviewEntry(cs, f));
         map.set(f.filePath, g);
         continue;
       }
@@ -89,10 +87,9 @@ export function groupPendingChangesetFiles(changesets) {
       g.dels += f.dels ?? 0;
       g.changesetIds.push(cs.id);
       const applied = changesetFileApplied(cs, f);
-      if (!applied && requiresManualReview(cs)) g.manualOnly = true;
-      if (!applied && !f.binary && isMcpProposal(cs)) {
-        g.mcpId = cs.id;
-        g.partiallyAccepted = !!f.partiallyAccepted;
+      if (!applied && requiresManualReview(cs)) {
+        g.manualOnly = true;
+        if (f.partiallyAccepted) g.partiallyAccepted = true;
       }
       g.applied = applied && !g.proposalIds.length;
       (applied ? g.appliedIds : g.proposalIds).push(cs.id);

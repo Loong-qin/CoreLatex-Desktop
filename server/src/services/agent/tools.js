@@ -30,7 +30,7 @@ import { webSearch, fetchPageText, searchSourceName } from '../webService.js';
 import { isSkillDisabled, readSkillFile, skillFileList } from './skills.js';
 import { filterMeaningfulChanges } from './changesets.js';
 import { buildTree, HttpError, isTextFile, isUtf8Text, opaqueEntryNotice, safeJoin, toPosix } from '../../util.js';
-import { fileState, stagedEntry, draftConflict, rememberRead, readCovers, advanceRead, fileHash, workspaceWriteTarget } from './fileState.js';
+import { fileState, stagedEntry, currentDocumentText, draftConflict, rememberRead, readCovers, advanceRead, fileHash, workspaceWriteTarget } from './fileState.js';
 import { EDIT_TOOLS, replaceUniqueText } from './editTools.js';
 import { isWorkspaceDeletionPath } from './deletePolicy.js';
 import { fileReviewKind, isReviewAssetPath } from './fileReview.js';
@@ -1421,9 +1421,10 @@ const TOOL_IMPLS = {
   },
 
   get_document_context(_input, ctx) {
+    const content = currentDocumentText(ctx);
     return {
       file: ctx.currentFile || null,
-      content: ctx.currentContent ? truncate(String(ctx.currentContent), READ_TRUNCATE) : '',
+      content: content ? truncate(String(content), READ_TRUNCATE) : '',
     };
   },
 

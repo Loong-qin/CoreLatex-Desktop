@@ -98,7 +98,7 @@ export function createAssetImporter(ErrorType) {
         after: content.toString('base64'), encoding: 'base64' });
       // Commit only after checking live baselines, all pending reviews, batch
       // size, reserved paths and storage quota together with text changes.
-      verifyMcpFiles(task.project, files, { extended: true });
+      verifyMcpFiles(task.project, files, task);
       task.changesetBuffer = files;
     }
     return { path, sha256, bytes: total, staged, changed, scope: 'project', applied: false,

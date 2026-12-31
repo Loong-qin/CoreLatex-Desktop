@@ -22,7 +22,10 @@ const active = computed(() => mounted.value && !!store.projectId && (context?.ac
 const items = computed(() => [...props.pending, ...store.recentDeletions]);
 const rows = computed(() => props.groups.flatMap(group =>
   group.changesetIds.length ? [group, ...group.fileReviews] : group.fileReviews));
-const key = item => JSON.stringify([item.id, item.filePath, item.proposalRevision, item.kind, !!item.applied]);
+const key = (item, revision = item.proposalRevision) => JSON.stringify([item.id, item.filePath, revision, item.kind, !!item.applied]);
+// A decision always binds the full proposal revision. Reopen a dismissed
+// attachment only when that file changed, even if a sibling was revised.
+const notificationKey = item => key(item, item.reviewRevision);
 const selection = ref('');
 const listing = ref(false);
 const selected = computed(() => items.value.find(item => key(item) === selection.value));
@@ -95,8 +98,8 @@ watch([() => store.projectId, () => store.projectVersion], () => {
 // 每个项目只弹出新到的版本。后台项目等切回来再提示，刷新同一列表不打断已关闭的审核。
 watch([items, active, () => store.editingLocked], () => {
   if (!active.value) { close(); return; }
-  const incoming = props.pending.find(item => !seen.has(key(item)));
-  if (!store.editingLocked) seen = new Set(props.pending.map(key));
+  const incoming = props.pending.find(item => !seen.has(notificationKey(item)));
+  if (!store.editingLocked) seen = new Set(props.pending.map(notificationKey));
   if (listing.value) {
     if (!rows.value.length) close();
     return;
@@ -223,7 +226,6 @@ async function decide(action, row = null) {
           <small v-else class="muted">{{ item.applied ? '已应用' : '待应用' }} · +{{ item.adds }} −{{ item.dels }}</small>
           <small v-if="store.reviewDrafts.has(item.filePath)" class="warning">{{ item.kind || store.reviewDrafts.get(item.filePath).stale ? '请先处理手改草稿' : '含手改草稿' }}</small>
         </div>
-        <slot name="draft" :item="item" />
         <ReviewRowActions :item="item" :busy="busy" details @open="openRow" @resolve="resolveRow" />
       </div>
     </div>
@@ -293,7 +295,6 @@ async function decide(action, row = null) {
       <div v-else-if="selected" class="review-actions">
         <el-button v-if="rows.length && (selected.kind === 'delete' || rows.length > 1)" text class="back-list"
           :disabled="busy" @click="showQueue">返回列表</el-button>
-        <slot name="draft" :item="selected" />
         <label v-if="selected.kind !== 'delete' && canConfirm" class="review-check">
           <input type="checkbox" v-model="checked" />我已核对文件路径和内容
         </label>

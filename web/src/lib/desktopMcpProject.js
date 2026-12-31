@@ -117,7 +117,7 @@ export function createDesktopMcpProject(store, { agent, onResult } = {}) {
       if (reviewedRevision === undefined && !enabled.value && result.revision === 0) reviewedRevision = 0;
       if (reviewedRevision !== result.revision) {
         // Retry busy reviews and superseded list reads on the next poll.
-        if (!await store.loadPendingChangesets({ notifyMcp: true }) || !current() || seq !== request) return;
+        if (!await store.loadPendingChangesets({ notifyProposals: true }) || !current() || seq !== request) return;
         // A package-only repair may have published a PDF without a proposal.
         if (result.revision > 0) void store.loadPublishedPdf({ refresh: true });
         reviewedRevision = result.revision;

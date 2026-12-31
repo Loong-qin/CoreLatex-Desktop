@@ -148,6 +148,7 @@ export function buildResumeNote({ toolCalls, successfulEdits, lastNarration, pen
 export function publishRunChangeset({ draft, reviewStatusOnly, confirmBeforeApply, aborted, runFailed, ensureWriteAccess }) {
   const published = reviewStatusOnly ? null : draft.preserveCheckpoint();
   let changeset = null;
+  let updates;
   let publicationNote = '';
   if (published?.id && published.changed) {
     if (!draft.resumed && !confirmBeforeApply && ensureWriteAccess()) {
@@ -158,7 +159,10 @@ export function publishRunChangeset({ draft, reviewStatusOnly, confirmBeforeAppl
           : '本次修改已与最新正文合并并进入行内逐条审核。涉及文件：' + applied.rebased.join('、') + '。';
       }
     }
-    changeset = getChangeset(published.id);
+    if (published.ids?.length > 1) {
+      updates = published.ids.map(getChangeset);
+      changeset = updates.find(group => group.status === 'pending') ?? updates[0];
+    } else changeset = getChangeset(published.id);
     if (publicationNote && changeset.status === 'accepted') {
       publicationNote = '本次提案的改动已在最新文件中，无需重复审阅。';
     }
@@ -166,7 +170,7 @@ export function publishRunChangeset({ draft, reviewStatusOnly, confirmBeforeAppl
     const existing = getChangeset(published.id);
     if (existing?.status === 'pending') changeset = existing;
   }
-  return { changeset, publicationNote };
+  return { changeset, publicationNote, ...(updates && { updates }) };
 }
 
 /**
@@ -262,7 +266,9 @@ export async function finalizeRunDelivery({
     ? '已手动停止本轮执行'
     : redactError(abortMessage, redactor.keys);
   if (!signal?.aborted && !state.runFailed) ensureWriteAccess();
-  const pendingChanges = state.reviewStatusOnly ? [] : filterMeaningfulChanges(ctx.changesetBuffer);
+  const roundPaths = draft.shared ? new Set(state.evidence().changedPaths) : null;
+  const pendingChanges = state.reviewStatusOnly ? [] : filterMeaningfulChanges(ctx.changesetBuffer)
+    .filter(file => !roundPaths || roundPaths.has(file.path));
 
   if (!signal?.aborted && !state.runFailed && (!state.deliveryApproved || !state.finalCandidate?.admitted || state.finalCandidate.revision !== state.collaborationRevision)) {
     state.runFailed = true;
@@ -274,6 +280,7 @@ export async function finalizeRunDelivery({
 
   stage.enter('finalizing', '核对证据并整理最终答复');
   let changeset = null;
+  let updates = [];
   let publicationNote = '';
   try {
     const published = publishRunChangeset({
@@ -286,7 +293,8 @@ export async function finalizeRunDelivery({
     });
     changeset = published.changeset;
     publicationNote = published.publicationNote;
-    if (changeset) emit({ type: 'changeset', changeset });
+    updates = published.updates ?? (changeset ? [changeset] : []);
+    for (const group of updates) emit({ type: 'changeset', changeset: group });
   } catch (error) {
     state.runFailed = true;
     state.publicationFailed = true;
@@ -296,7 +304,8 @@ export async function finalizeRunDelivery({
 
   // The aggregate applied flag is false for every pending file review, including
   // mixed proposals whose ordinary edits have already reached the editor.
-  const pendingFiles = changeset?.files?.filter(file => file.status === 'pending') || [];
+  const pendingFiles = updates.flatMap(group => group.files).filter(file =>
+    file.status === 'pending' && (!roundPaths || roundPaths.has(file.filePath)));
   const deletionCount = pendingFiles.filter(file => file.deletion).length;
   const additions = pendingFiles.filter(file => file.fileReview === 'add' && !file.applied).length;
   const replacements = pendingFiles.filter(file => file.fileReview === 'replace' && !file.applied).length;

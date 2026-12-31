@@ -17,6 +17,7 @@ import { collaborationPolicy } from './agent/orchestrationPolicy.js';
 import { isManuscriptTask } from './agent/manuscriptScope.js';
 import { scriptsAllowed } from './desktopToolchain.js';
 import { sourceTarget } from './externalFiles.js';
+import { reviewRoundChanges } from './agent/reviewDraft.js';
 import { verifyMcpFiles } from './desktopMcpProposals.js';
 import { runMcpCollaboration } from './desktopMcpCollaboration.js';
 
@@ -87,7 +88,7 @@ export function taskState(project, goal) {
 }
 
 function checkNarration(task, text, ErrorType) {
-  const evidence = { ...fileEvidence(task.evidence, task), changedPaths: task.changesetBuffer.map(file => file.path),
+  const evidence = { ...fileEvidence(task.evidence, task), changedPaths: reviewRoundChanges(task).paths,
     compileSucceeded: task.compile?.ok === true };
   if (assessExecutionClaims(text, evidence).issues.length) {
     throw new ErrorType('UNVERIFIED_CLAIM', '描述与本任务的操作记录不符。请核对已读取的文件、暂存状态和实际验证结果后再说明。');
@@ -253,7 +254,7 @@ export async function runDesktopTool(task, name, input, grant, ErrorType) {
   if (name === 'save_project_memory') grant.current(project);
   else task.mcpAccess();
   if (stage) {
-    if (out.scope !== 'workspace') verifyMcpFiles(project, ctx.changesetBuffer, { extended: true });
+    if (out.scope !== 'workspace') verifyMcpFiles(project, ctx.changesetBuffer, task);
     for (const key of draftFields) task[key] = ctx[key];
     if (out.changed && out.scope !== 'workspace') invalidateDraft(task);
   }

@@ -3,23 +3,23 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { projectTools, validateToolArguments } from '../../mcp/corelatex-mcp.mjs';
 import { McpError } from './desktopMcpError.js';
-import { DATA_DIR, projectDir } from '../config.js';
+import { projectDir } from '../config.js';
 import { flushProjectRooms } from '../collab.js';
-import { getDb } from '../db.js';
-import { HttpError, isTextFile } from '../util.js';
+import { isTextFile } from '../util.js';
 import { MAX_BYTES, readSource, sourceTarget } from './externalFiles.js';
 import { letterScopeError, manuscriptScopeError } from './agent/manuscriptScope.js';
 import { isReviewAssetPath } from './agent/fileReview.js';
 import { advanceRead, fileHash, readCovers, rememberRead } from './agent/fileState.js';
 import { replaceUniqueText } from './agent/editTools.js';
 import { createCompilationCache, checkCompilationFreshness, executeTool, matchDesktopCompileInput } from './agent/tools.js';
-import { mcpProposalStatus, submitMcpProposal, verifyMcpFiles } from './desktopMcpProposals.js';
+import { reviewRoundChanges } from './agent/reviewDraft.js';
+import { mcpProposalStatus, resumeMcpDraft, submitMcpProposal, verifyMcpFiles } from './desktopMcpProposals.js';
 import { createAssetImporter } from './desktopMcpAssets.js';
 import { inspectFile, listDirectory } from './desktopMcpFileInfo.js';
 import { memoryContextVersion, projectContext, taskContext } from './desktopMcpContext.js';
 import { authorizeTool, invalidateDraft, permissions, runDesktopTool, taskState } from './desktopMcpTools.js';
 import { desktopCapabilities, desktopPaths } from './desktopToolchain.js';
-import { texYear, systemYear, managedBin, checkedDirectory } from './desktopTexCatalog.js';
+import { texYear, systemYear, managedBin } from './desktopTexCatalog.js';
 import { installPackages, packageStatus } from './desktopTexManage.js';
 import { compileProject } from './compile.js';
 
@@ -27,27 +27,7 @@ export { McpError };
 function check(ok, code, message) { if (!ok) throw new McpError(code, message); }
 const validString = s => typeof s === 'string' && s.isWellFormed() && !s.includes('\0');
 const sameKey = (a, b) => a.toLowerCase() === b.toLowerCase();
-const previewRoot = path.join(DATA_DIR, 'mcp-previews');
-const previewPath = id => path.join(previewRoot, id + '.pdf');
 const texVersion = p => p.tex_version === systemYear ? 'system' : p.tex_version;
-
-export function mcpPreview(projectId, id) {
-  const row = getDb().prepare("SELECT m.task_id FROM desktop_mcp_proposals m JOIN changesets c ON m.changeset_id=c.id WHERE c.project_id=? AND c.id=? AND c.status='pending'").get(projectId, id);
-  if (!row || !/^[0-9a-f-]{36}$/.test(row.task_id) || !fs.existsSync(previewPath(row.task_id)))
-    throw new HttpError(404, '这份提案没有可用的草稿 PDF。');
-  checkedDirectory(previewRoot);
-  if (!fs.lstatSync(previewPath(row.task_id)).isFile()) throw new HttpError(404, '无效的预览文件。');
-  return previewPath(row.task_id);
-}
-export function pruneMcpPreviews() {
-  if (!fs.existsSync(previewRoot) || !fs.lstatSync(previewRoot).isDirectory()) return;
-  const keep = getDb().prepare("SELECT 1 FROM desktop_mcp_proposals m JOIN changesets c ON m.changeset_id=c.id WHERE m.task_id=? AND c.status='pending'");
-  for (const file of fs.readdirSync(previewRoot)) {
-    if (/^[0-9a-f-]{36}\.pdf$/.test(file) && !keep.get(file.slice(0,-4))) {
-      try { fs.unlinkSync(path.join(previewRoot, file)); } catch { /* Retry on next cleanup. */ }
-    }
-  }
-}
 
 function validatePath(rel) {
   check(validString(rel) && rel.length > 0 && !/[\\:*?"<>|\x00-\x1f]/.test(rel) &&
@@ -77,6 +57,7 @@ function source(task, rel) {
   validatePath(rel);
   const project = readSource(task.projectDir, rel);
   const draft = task.changesetBuffer.find(f => sameKey(f.path, rel));
+  check(draft?.encoding !== 'base64', 'INVALID_FILE', '请使用附件工具查看二进制文件。');
   check(!draft || (draft.path === rel && draft.before === project), 'BASE_CHANGED', '文件在暂存后发生变化。请重新连接并核对原稿。');
   const effective = draft ? draft.after : project;
   return { rel, project, projectHash: fileHash(project), effective, draft };
@@ -121,10 +102,7 @@ function editFile(task, { path: rel, version, search, replace }, selectedOffset)
   check(after !== text && after.trim(), 'EMPTY_EDIT', '不支持空修改或清空文件。');
   const files = task.changesetBuffer.filter(f => f !== state.draft);
   if (after !== state.project) files.push({ path: rel, before: state.project, after });
-  if (task.extended) verifyMcpFiles(task.project, files, { extended: true });
-  else check(Buffer.byteLength(after) <= MAX_BYTES && files.length <= 20 && ['before', 'after'].every(key =>
-    files.reduce((sum, file) => sum + Buffer.byteLength(file[key] ?? ''), 0) <= 2 * MAX_BYTES),
-    'LIMIT', '单文件最多 1 MiB，每次任务最多 20 个文件，原稿和新稿各不超过 2 MiB。');
+  verifyMcpFiles(task.project, files, task);
   if (creating) rememberRead(task, { ...state, effective: after }, 'effective', 0, after.length);
   else advanceRead(task, rel, text, after, pos, search.length, replace.length);
   task.changesetBuffer = files;
@@ -136,8 +114,7 @@ function editFile(task, { path: rel, version, search, replace }, selectedOffset)
 }
 
 function verifySources(task) {
-  if (task.extended) verifyMcpFiles(task.project, task.changesetBuffer, { extended: true });
-  else for (const file of task.changesetBuffer) source(task, file.path);
+  verifyMcpFiles(task.project, task.changesetBuffer, task);
   validatePath(task.project.main_file);
 }
 export function missingTexFiles(errors) {
@@ -341,20 +318,15 @@ export function createMcpTaskSession(grant, connectionSignal) {
     check(validString(summary) && summary.trim() && summary.length <= 8000, 'SUMMARY_REQUIRED', '请填写任务摘要。');
     const files = task.changesetBuffer;
     let result = { state: 'completed', summary };
-    if (files.length) {
+    if (task.intent === 'repair' && reviewRoundChanges(task).paths.length) {
       check(task.compile?.ok && await checkCompilationFreshness(task) === 'current',
         'COMPILE_REQUIRED', '请先编译并验证最新草稿，输入过期或编译失败时不能提交审核。');
       const project = access();
       verifySources(task);
-      fs.mkdirSync(previewRoot, { recursive: true });
-      checkedDirectory(previewRoot);
-      const dest = previewPath(task.taskId);
-      fs.copyFileSync(task.compile.pdf, dest, fs.constants.COPYFILE_EXCL);
-      try {
-        const proposal = submitMcpProposal({ project, user, grantId, taskId: task.taskId, files, extended: task.extended });
-        result = { ...result, state: 'review_ready', proposal };
-        grant.notify(project);
-      } catch (err) { fs.rmSync(dest, { force: true }); throw err; }
+      const proposal = submitMcpProposal({ project, user, grantId, taskId: task.taskId, files,
+        extended: task.extended, reviewBase: task.reviewBase });
+      result = { ...result, state: proposal.status === 'pending' ? 'review_ready' : proposal.status, proposal };
+      grant.notify(project);
     } else if (task.intent === 'repair' && task.installed.length) {
       check(task.compile?.ok && await checkCompilationFreshness(task) === 'current', 'COMPILE_REQUIRED', '请先解决当前编译错误。');
       const project = access();
@@ -439,7 +411,7 @@ export function createMcpTaskSession(grant, connectionSignal) {
           ...taskState(projectDir(project.id), args.goal), extended: grant.extended === true,
           manageProjects: !!grant.manageProjects, scope: grant.scope,
           contextPaging, updateContext: () => updateVersion(memoryContextVersion(task)),
-          intent: args.intent, changesetBuffer: [], resolved: new Map(), installed: [], mcpAccess: access,
+          intent: args.intent, ...resumeMcpDraft(project, grantId), resolved: new Map(), installed: [], mcpAccess: access,
           agentConfig: { confirmBeforeApply: true }, compilationCache: createCompilationCache({ signal }) };
         try {
           const result = details(project);

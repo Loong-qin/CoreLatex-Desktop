@@ -49,7 +49,7 @@ export function createRunState({
   lastUserText,
   reviewStatusOnly = false,
 }) {
-  const initialDraft = new Map(ctx.changesetBuffer.map((file) => [file.path, file.after]));
+  const initialDraft = new Map(ctx.changesetBuffer.map(file => [file.path, { ...file }]));
   const observedChanges = new Map();
 
   let responseSteps = new Map();
@@ -157,9 +157,14 @@ export function createRunState({
     },
 
     updateRunChanges() {
-      const changed = filterMeaningfulChanges(ctx.changesetBuffer.map((file) => (initialDraft.has(file.path)
-        ? { ...file, before: initialDraft.get(file.path) }
-        : file)));
+      const current = new Set(ctx.changesetBuffer.map(file => file.path));
+      const delta = ctx.changesetBuffer.map(file => initialDraft.has(file.path)
+        ? { ...file, before: initialDraft.get(file.path).after } : file);
+      // Returning a pending edit to the original removes it from the buffer,
+      // but still changes the draft that the author will see and compile.
+      for (const file of initialDraft.values()) if (!current.has(file.path))
+        delta.push({ ...file, before: file.after, after: file.before });
+      const changed = filterMeaningfulChanges(delta);
       state.changedPaths = changed.map((file) => file.path);
       state.renderChangedPaths = renderAffectingPaths(changed);
     },

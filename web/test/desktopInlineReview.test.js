@@ -32,7 +32,8 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function openReview(base, current, { reviewProof = 'proof-7', viewMode = 'code', staged = false, missing = false } = {}) {
+async function openReview(base, current, { reviewProof = 'proof-7', viewMode = 'code', staged = false,
+  externalAgent = 'CoreLatex MCP', missing = false } = {}) {
   // CodeMirror measures the selection even though jsdom has no layout engine.
   vi.spyOn(document, 'createRange').mockImplementation(() => Object.assign(new Range(), {
     getClientRects: () => [], getBoundingClientRect: () => new DOMRect(),
@@ -42,9 +43,9 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
   const ui = useUiStore(pinia);
   vi.spyOn(ui, 'toast').mockImplementation(() => {});
   vi.spyOn(ui, 'confirm').mockResolvedValue(true);
-  const pending = [{
+  let pending = [{
     id: staged ? proposalId : 1, status: 'pending', applied: !staged,
-    ...(staged && { externalAgent: 'CoreLatex MCP', manualOnly: true, proposalRevision: 0 }),
+    ...(staged && { manualOnly: true, proposalRevision: 0, ...(externalAgent && { externalAgent }) }),
     files: [{ filePath, status: 'pending', applied: !staged, adds: 2, dels: missing ? 0 : 2 }],
   }];
   const reviewPath = `${url}/review/base?file=${filePath}` + (staged ? `&proposalId=${proposalId}` : '');
@@ -79,7 +80,7 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
   };
   if (viewMode === 'code') await vi.waitFor(() => expect(editorRuntime.view).toBeTruthy());
   else expect(editorRuntime.view).toBeNull();
-  click(staged ? '逐条审查' : '审查');
+  click('审查');
   await vi.waitFor(() => expect(root.querySelector('.cm-diff-add, .cm-diff-del-widget')).toBeTruthy());
   const view = editorRuntime.view;
   const text = () => view.state.doc.toString();
@@ -96,10 +97,23 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
       ...(staged && { proposalId, missing: stillMissing }),
       revision, reviewProof: `proof-${revision}` };
   }
+  async function publishRound(nextCurrent) {
+    if (nextCurrent !== undefined) setSnapshot(nextCurrent, snapshot.base, snapshot.missing);
+    const [cs] = pending;
+    pending = [{ ...cs, proposalRevision: cs.proposalRevision + 1,
+      files: [{ ...cs.files[0], reviewRevision: snapshot.revision }] }];
+    await editor.loadPendingChangesets({ notifyProposals: true });
+  }
   async function decide(label, nextCurrent, nextBase, stillMissing) {
     const before = post.mock.calls.length;
     post.mockImplementationOnce(async (path, body) => {
       setSnapshot(nextCurrent, nextBase, stillMissing);
+      if (staged && snapshot.pending) {
+        const [cs] = pending;
+        pending = [{ ...cs, proposalRevision: cs.proposalRevision + 1, files: cs.files.map(file => ({
+          ...file, reviewRevision: snapshot.revision, partiallyAccepted: file.partiallyAccepted || body.action === 'accept',
+        })) }];
+      }
       const changesets = snapshot.pending ? pending : [];
       const result = { ...snapshot, filePath, resolved: true };
       if (staged && path.endsWith('/resolve-batch')) return { ok: true, results: [], changesets,
@@ -114,7 +128,7 @@ async function openReview(base, current, { reviewProof = 'proof-7', viewMode = '
     });
     return post.mock.calls[before];
   }
-  return { editor, view, root, text, click, findButton, replace, setSnapshot, decide, post };
+  return { editor, view, root, text, click, findButton, replace, setSnapshot, publishRound, decide, post };
 }
 
 function expectCurrent(view, deleted, added) {
@@ -203,13 +217,13 @@ it('focuses identical changes by index without mutating the other widgets or the
   expect(post).not.toHaveBeenCalled();
 });
 
-it('moves the current outline between replacement, deletion and addition without marking context lines', async () => {
+it.each([false, true])('uses the same inline actions and focus for replacements, deletions and additions (MCP=%s)', async staged => {
   const base = 'head\nold\nmiddle\nremoved\ntail\n';
   const current = 'head\nnew\nmiddle\ntail\ninserted\n';
-  const { view, click, text, post } = await openReview(base, current);
-  expectCurrent(view, [], []);
-  click('下一处修改');
-  await nextTick();
+  const { view, root, click, text, post } = await openReview(base, current, { staged });
+  const actions = () => [...root.querySelectorAll('.cs-file button')].map(el => el.textContent.trim() || el.getAttribute('aria-label'));
+  expect(actions()).toEqual(['上一处修改', '下一处修改', '保留此修改', '撤销此修改']);
+  expect(root.querySelector('.rev-pos').textContent.trim()).toBe('1/3');
   expectCurrent(view, ['old'], ['new']);
   click('下一处修改');
   await nextTick();
@@ -228,7 +242,8 @@ it('moves the current outline between replacement, deletion and addition without
   click('退出审阅');
   await nextTick();
   expectCurrent(view, [], []);
-  expect(text()).toBe(current);
+  expect(actions()).toEqual(['审查', '撤销', '应用']);
+  expect(text()).toBe(staged ? base : current);
   expect(post).not.toHaveBeenCalled();
 });
 
@@ -550,9 +565,12 @@ it.each(['accept', 'revert'])('submits edits only when keeping all pending chang
   expect(post).toHaveBeenCalledTimes(1);
 });
 
-it.each(['active', 'closed', 'discard'])('uses only signed inline edits in an MCP batch (%s)', async scenario => {
+it.each([
+  ['active', null], ['closed', null], ['discard', null],
+  ['active', 'CoreLatex MCP'], ['closed', 'CoreLatex MCP'], ['discard', 'CoreLatex MCP'],
+])('uses only signed inline edits in a staged batch (%s, source=%s)', async (scenario, externalAgent) => {
   const base = 'before\n', current = 'after\n';
-  const { editor, replace, text, decide, post } = await openReview(base, current, { staged: true });
+  const { editor, replace, text, decide, post } = await openReview(base, current, { staged: true, externalAgent });
   await replace('after', 'final');
   if (scenario === 'closed') {
     editor.closeDiffReview();
@@ -581,10 +599,83 @@ it('blocks batch approval after the MCP baseline changes while reading a hand-ed
   expect(editor.reviewDrafts.get(filePath).edits).toEqual({ 0: 'mine\n' });
 });
 
-it('accepts one hand-edited MCP hunk, keeps the other draft staged, and rejects it without writing it', async () => {
+it.each(['open', 'closed'])('preserves a hand edit across MCP rounds with the review %s', async state => {
+  const { editor, replace, click, findButton, publishRound, text, view, post } =
+    await openReview('before\n', 'after\n', { staged: true });
+  await replace('after', 'mine');
+  if (state === 'closed') click('退出审阅');
+  await publishRound(); // Only another file changed.
+  expect(editor.reviewDrafts.get(filePath).stale).toBeFalsy();
+  expect(text()).toBe(state === 'open' ? 'mine\n' : 'before\n');
+  await publishRound('second round\n');
+  const saved = { proposalId, revision: 7, reviewProof: 'proof-7', stale: true, edits: { 0: 'mine\n' } };
+  expect(editor.reviewDrafts.get(filePath)).toMatchObject(saved);
+  expect(loadReviewDrafts(projectId).get(filePath)).toMatchObject(saved);
+  expect(findButton('下载草稿')).toBeTruthy();
+  expect(findButton('全部应用').disabled).toBe(true);
+  expect(findButton('全部撤销').disabled).toBe(true);
+  expect(await editor.resolvePendingChangesets('revert')).toBe(false);
+  if (state === 'closed') {
+    expect(editor.diffReview).toBeNull();
+    expect(text()).toBe('before\n');
+    click('审查');
+  }
+  await vi.waitFor(() => expect(text()).toBe('second round\n'));
+  expect(view.state.readOnly).toBe(true);
+  expect(findButton('保留此修改').disabled).toBe(true);
+  await desktopFiles.flush(projectId);
+  expect(desktopFiles.get(projectId, filePath)).toMatchObject({ text: 'before\n', dirty: false });
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('locks decisions until the latest MCP round loads and ignores an older, slower response', async () => {
+  const { editor, findButton, publishRound, text, view, post } = await openReview('base\n', 'first\n', { staged: true });
+  const slow = Promise.withResolvers();
+  const read = api.get.getMockImplementation();
+  let next = true;
+  api.get.mockImplementation(path => {
+    if (next && path.includes('/review/base?')) { next = false; return slow.promise; }
+    return read(path);
+  });
+  const original = editor.diffReview;
+  await publishRound('second\n');
+  expect(editor.diffReviewSyncing).toBe(true);
+  expect(view.state.readOnly).toBe(true);
+  expect(findButton('保留此修改').disabled).toBe(true);
+  expect(findButton('全部应用').disabled).toBe(true);
+  expect(await editor.resolvePendingChangesets('revert')).toBe(false);
+  await publishRound('third\n');
+  await vi.waitFor(() => expect(text()).toBe('third\n'));
+  slow.resolve({ proposalId, revision: 8, reviewProof: 'proof-8', base: 'base\n', current: 'second\n', pending: true });
+  await slow.promise;
+  await nextTick();
+  expect(editor.diffReview).toBe(original);
+  expect(editor.diffReview).toMatchObject({ revision: 9, reviewProof: 'proof-9', hunkIdx: -1, stale: false });
+  expect(text()).toBe('third\n');
+  expectCurrent(view, [], []);
+  expect(view.state.readOnly).toBe(false);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('does not revive a closed draft if MCP withdraws its proposal while a preview is reading it', async () => {
+  const { editor, replace, click, post } = await openReview('base\n', 'first\n', { staged: true });
+  await replace('first', 'mine');
+  click('退出审阅');
+  await nextTick();
+  const slow = Promise.withResolvers();
+  api.get.mockReturnValueOnce(slow.promise);
+  const preview = editor.compileProject();
+  editor._applyPendingChangesets([]);
+  slow.resolve({ proposalId, revision: 7, reviewProof: 'proof-7', base: 'base\n', current: 'first\n', pending: true });
+  await expect(preview).rejects.toThrow('已变化');
+  expect(loadReviewDrafts(projectId).get(filePath)).toMatchObject({ stale: true, edits: { 0: 'mine\n' } });
+  expect(post).not.toHaveBeenCalled();
+});
+
+it.each([null, 'CoreLatex MCP'])('accepts one edited hunk, keeps the other draft staged and rejects it (source=%s)', async externalAgent => {
   const base = 'head\r\nold A\r\nmiddle\r\nold B\r\ntail\r\n';
   const current = base.replace('old A', 'new A').replace('old B', 'new B');
-  const { editor, view, text, replace, decide, post } = await openReview(base, current, { staged: true });
+  const { editor, view, text, replace, decide, post, root } = await openReview(base, current, { staged: true, externalAgent });
   const file = desktopFiles.get(projectId, filePath);
   expect(editor.diffReview).toMatchObject({ applied: false, proposalId, hunkIdx: 0, waitingForRoom: false });
   expectCurrent(view, ['old A\r'], ['new A\r']);
@@ -610,12 +701,17 @@ it('accepts one hand-edited MCP hunk, keeps the other draft staged, and rejects 
   expect(editor.reviewDrafts.get(filePath).edits).toEqual({ 0: 'later\r\n' });
   expectCurrent(view, ['old B\r'], ['later\r']);
   expect(text()).toBe(nextCurrent.replace('new B', 'later'));
+  expect(root.textContent).toContain('部分已保留');
+  expect(editor.reviewCompileRequested).toBe(false);
+  await editor.loadPendingChangesets({ notifyProposals: true });
+  expect(editor.lastSubmittedProposalSeq).toBe(0);
 
   const [, rejected] = await decide('撤销此修改', nextBase);
   expect(rejected).toMatchObject({ proposalId, action: 'revert', revision: 8, reviewProof: 'proof-8',
     base: nextBase, current: nextCurrent, baseFrom: 5, baseTo: 5, docFrom: 5, docTo: 5 });
   expect(rejected).not.toHaveProperty('editedText');
   expect(editor.diffReview).toBeNull();
+  expect(editor.reviewCompileRequested).toBe(true);
   expect(text()).toBe(nextBase);
   expect(undo(view)).toBe(false);
   await desktopFiles.flushAll();

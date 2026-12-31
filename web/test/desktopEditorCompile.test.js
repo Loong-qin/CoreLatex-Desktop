@@ -97,3 +97,45 @@ it.each(['ready', 'busy', 'missing'])('compiles once after batch approval only i
     expect(editor.reviewCompileRequested).toBe(false);
   }
 });
+
+it.each([
+  ['preview', 'poll'], ['running', 'poll'], ['preview', 'SSE'], ['running', 'upsert'],
+])('refreshes a live PDF once when a proposal changes (%s, %s)', async (state, source) => {
+  const { editor, compile, post } = await openProject(true);
+  compile.mockClear();
+  const proposal = { id: 9, ...(source === 'poll' && { externalAgent: 'CoreLatex MCP' }), status: 'pending', manualOnly: true, applied: false,
+    proposalRevision: 0, files: [{ filePath: 'main.tex', status: 'pending', applied: false, reviewRevision: 0 }] };
+  editor.pendingChangesets = [proposal];
+  if (state === 'running') editor.compile.status = 'running';
+  else editor.compile.pdfReviewPreview = true;
+  const changesets = [{ ...proposal, proposalRevision: 1, files: [{ ...proposal.files[0], reviewRevision: 1 }] }];
+  const read = api.get.getMockImplementation();
+  api.get.mockImplementation(path => path.endsWith('/changesets?status=pending') ? { changesets } : read(path));
+  if (source === 'SSE') await editor.reconcileChangeset(proposal);
+  else if (source === 'upsert') editor.upsertChangeset(changesets[0]);
+  else await editor.loadPendingChangesets();
+  await editor.loadPendingChangesets({ notifyProposals: true });
+  if (state === 'running') {
+    expect(compile).not.toHaveBeenCalled();
+    editor.compile.status = 'success';
+  }
+  await nextTick();
+  expect(compile).toHaveBeenCalledOnce();
+  expect(editor.reviewCompileRequested).toBe(false);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('updates an existing review PDF when a later MCP task adds or withdraws whole proposals', async () => {
+  const { editor, compile } = await openProject(true);
+  compile.mockClear();
+  editor.compile.pdfReviewPreview = true;
+  const proposal = { id: 9, externalAgent: 'CoreLatex MCP', status: 'pending', manualOnly: true, applied: false,
+    proposalRevision: 0, files: [{ filePath: 'main.tex', status: 'pending', applied: false, reviewRevision: 0 }] };
+  editor.pendingChangesets = [proposal];
+  editor._applyPendingChangesets([proposal, { ...proposal, id: 10, files: [{ ...proposal.files[0], filePath: 'extra.tex' }] }]);
+  await nextTick();
+  expect(compile).toHaveBeenCalledOnce();
+  editor._applyPendingChangesets([]);
+  await nextTick();
+  expect(compile).toHaveBeenCalledTimes(2);
+});

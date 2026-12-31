@@ -25,10 +25,11 @@ const followEndpoint = endpoint + '?scope=follow';
 const disabled = { enabled: false, mode: null, active: false, revision: 0 };
 const noFollow = { enabled: false, mode: null, active: false, lockedProjects: [] };
 const grant = mode => ({ enabled: true, mode, active: false, revision: 0 });
-const proposal = {
-  id: 9, status: 'pending', externalAgent: 'CoreLatex MCP', applied: false, manualOnly: true, proposalRevision: 3,
+const manualProposal = {
+  id: 9, status: 'pending', applied: false, manualOnly: true, proposalRevision: 3,
   files: [{ filePath: 'main.tex', status: 'pending', applied: false, adds: 1, dels: 1 }],
 };
+const proposal = { ...manualProposal, externalAgent: 'CoreLatex MCP' };
 const button = (label, scope = document) => [...scope.querySelectorAll('button')].find(b => b.textContent.trim() === label);
 const wait = async () => { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick(); };
 const click = async (label, scope) => {
@@ -72,7 +73,7 @@ beforeEach(() => {
     if (path.startsWith(base + '/changesets/9/diff?file=')) {
       const filePath = decodeURIComponent(path.split('?file=')[1]);
       const file = pending[0]?.files.find(f => f.filePath === filePath);
-      if (file?.fileReview) return { ...file, proposalRevision: 3, reviewedContentHash: 'snapshot', manualOnly: true };
+      if (file?.fileReview) return { ...file, proposalRevision: pending[0].proposalRevision, reviewedContentHash: 'snapshot', manualOnly: true };
     }
     throw new Error(path);
   });
@@ -305,6 +306,53 @@ const repairGrant = scope => scope === 'follow'
 const reviewPath = base + '/review/base?file=main.tex&proposalId=9';
 const snapshot = { proposalId: 9, revision: 0, pending: true, base: 'old', current: 'new', reviewProof: 'signed' };
 
+it.each(['SSE', 'upsert', 'poll'])('follows the same staged review across agent rounds and completion (%s)', async source => {
+  const read = get.getMockImplementation();
+  get.mockImplementation(path => {
+    if (path !== reviewPath) return read(path);
+    const revision = pending[0].files[0].reviewRevision;
+    return { ...snapshot, revision, current: 'round ' + revision, reviewProof: 'proof-' + revision };
+  });
+  editor.openFile('main.tex');
+  mount(ChangesetBar);
+  const publish = async cs => {
+    pending = cs.status === 'pending' ? [cs] : [];
+    if (source === 'upsert') editor.upsertChangeset(cs);
+    else if (source === 'SSE') await editor.reconcileChangeset(manualProposal); // Persisted event may describe an older round.
+    else await editor.loadPendingChangesets({ notifyProposals: true });
+    await wait();
+  };
+  await publish({ ...manualProposal, files: [{ ...manualProposal.files[0], reviewRevision: 0 }] });
+  const review = editor.diffReview;
+  expect(review).toMatchObject({ applied: false, proposalId: 9, current: 'round 0', hunkIdx: -1 });
+  expect(root.querySelector('.agent-source')).toBeNull();
+  expect(button('审查提案')).toBeUndefined();
+  expect(await editor.applyProposalForReview([9], 'main.tex')).toBe(false);
+  editor.compile.pdfReviewPreview = true;
+  const updated = { ...proposal, proposalRevision: 4, files: [{ ...proposal.files[0], reviewRevision: 1, partiallyAccepted: true }] };
+  await publish(updated);
+  expect(editor.diffReview).toBe(review);
+  expect(review).toMatchObject({ current: 'round 1', reviewProof: 'proof-1', hunkIdx: -1 });
+  expect(root.textContent).toContain('部分已保留');
+  expect(editor.reviewCompileRequested).toBe(true);
+  editor.reviewCompileRequested = false;
+  editor.closeDiffReview();
+  await editor.loadPendingChangesets({ notifyProposals: true });
+  await editor.reconcileChangeset(updated);
+  expect(editor.diffReview).toBeNull();
+  expect(editor.lastSubmittedProposalSeq).toBe(2);
+  expect(editor.reviewCompileRequested).toBe(false);
+  await publish({ ...manualProposal, proposalRevision: 5, files: [{ ...manualProposal.files[0], reviewRevision: 2 }] });
+  expect(editor.diffReview).toMatchObject({ current: 'round 2', reviewProof: 'proof-2' });
+  editor.reviewCompileRequested = false;
+  await publish({ ...manualProposal, status: 'reverted' });
+  expect(editor.diffReview).toBeNull();
+  expect(editor.pendingChangesets).toHaveLength(0);
+  expect(editor.reviewCompileRequested).toBe(true);
+  expect(root.querySelector('.cs-file')).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
 it('highlights a new MCP proposal once, without applying, compiling or jumping to a hunk', async () => {
   vi.useFakeTimers();
   status = repairGrant('follow');
@@ -321,6 +369,8 @@ it('highlights a new MCP proposal once, without applying, compiling or jumping t
   await vi.advanceTimersByTimeAsync(2500);
   expect(open).toHaveBeenCalledWith([9], 'main.tex', false, true);
   expect(editor.diffReview).toMatchObject({ proposalId: 9, applied: false, current: 'new', hunkIdx: -1, noJump: true });
+  expect(button('草稿 PDF')).toBeUndefined();
+  expect(button('审查提案')).toBeUndefined();
   expect(button('保留此修改').disabled).toBe(true);
   root.querySelector('button[aria-label="下一处修改"]').click();
   await nextTick();
@@ -332,6 +382,40 @@ it('highlights a new MCP proposal once, without applying, compiling or jumping t
   expect(open).toHaveBeenCalledOnce();
   expect(editor.diffReview).toBeNull();
   expect(editor.lastSubmittedProposalSeq).toBe(1);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('notifies once per MCP round and reopens a closed review only when its own file changes', async () => {
+  vi.useFakeTimers();
+  status = repairGrant('follow');
+  editor.openFile('main.tex');
+  const read = get.getMockImplementation();
+  get.mockImplementation(path => {
+    if (path !== reviewPath) return read(path);
+    const revision = pending[0].files[0].reviewRevision;
+    return { ...snapshot, revision, current: 'round ' + revision, reviewProof: 'proof-' + revision };
+  });
+  mount();
+  await vi.advanceTimersByTimeAsync(0);
+  async function publish(proposalRevision, reviewRevision) {
+    pending = [{ ...proposal, proposalRevision, files: [{ ...proposal.files[0], reviewRevision }] }];
+    await editor.loadPendingChangesets(); // A focus event can win the race against polling.
+    status.revision++;
+    await vi.advanceTimersByTimeAsync(2500);
+  }
+  await publish(3, 0);
+  expect(editor.diffReview?.current).toBe('round 0');
+  editor.closeDiffReview();
+  await publish(4, 0);
+  expect(editor.diffReview).toBeNull();
+  await publish(5, 1);
+  expect(editor.diffReview).toMatchObject({ proposalId: 9, current: 'round 1', hunkIdx: -1 });
+  await publish(6, 2);
+  await publish(6, 2);
+  expect(editor.diffReview).toMatchObject({ current: 'round 2', revision: 2, reviewProof: 'proof-2', hunkIdx: -1 });
+  expect(editor.lastSubmittedProposalSeq).toBe(4);
+  expect(get.mock.calls.filter(([path]) => path === reviewPath)).toHaveLength(3);
+  expect(editor.reviewCompileRequested).toBe(false);
   expect(post).not.toHaveBeenCalled();
 });
 
@@ -381,6 +465,42 @@ it('keeps a manual review requested between a focus refresh and the MCP notifica
   response.resolve(snapshot);
   expect(await opening).toBe(true);
   expect(editor.diffReview).toMatchObject({ proposalId: 9, hunkIdx: 0, noJump: false });
+});
+
+it('does not reopen a manually inspected round on delayed SSE or polling', async () => {
+  const read = get.getMockImplementation();
+  get.mockImplementation(path => path === reviewPath ? snapshot : read(path));
+  editor.openFile('main.tex');
+  mount(ChangesetBar);
+  pending = [manualProposal];
+  await editor.loadPendingChangesets();
+  await click('审查', root);
+  await click('退出审阅', root);
+  await editor.reconcileChangeset(manualProposal);
+  await editor.loadPendingChangesets({ notifyProposals: true });
+  expect(editor.diffReview).toBeNull();
+  expect(get.mock.calls.filter(([path]) => path === reviewPath)).toHaveLength(1);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('reads the newest snapshot when a new MCP round arrives during manual opening', async () => {
+  const first = Promise.withResolvers();
+  const latest = { ...snapshot, revision: 1, current: 'second', reviewProof: 'second-proof' };
+  const read = get.getMockImplementation();
+  let calls = 0;
+  get.mockImplementation(path => path !== reviewPath ? read(path) : ++calls === 1 ? first.promise : latest);
+  pending = [proposal];
+  editor.pendingChangesets = pending;
+  editor.openFile('main.tex');
+  mount(ChangesetBar);
+  const opening = editor.openDiffReview([9], 'main.tex', false);
+  pending = [{ ...proposal, proposalRevision: 4, files: [{ ...proposal.files[0], reviewRevision: 1 }] }];
+  await editor.loadPendingChangesets({ notifyProposals: true });
+  first.resolve(snapshot);
+  expect(await opening).toBe(true);
+  expect(editor.diffReview).toMatchObject({ revision: 1, current: 'second', hunkIdx: 0, noJump: false });
+  expect(calls).toBe(2);
+  expect(post).not.toHaveBeenCalled();
 });
 
 it.each(['switch', 'typing'])('ignores a delayed MCP review after a file change (%s)', async scenario => {
@@ -491,6 +611,11 @@ it('finishes a pending revision after both grants are revoked and then stops pol
   expect(get).not.toHaveBeenCalled();
 });
 
+const attachment = (filePath, fileReview = 'add') => ({
+  filePath, fileReview, status: 'pending', applied: false, binary: true,
+  beforeBytes: fileReview === 'add' ? 0 : 120, afterBytes: 240,
+});
+
 function reviewProposal(files, source = proposal) {
   pending = [{ ...source, files }];
   editor.pendingChangesets = pending;
@@ -500,47 +625,82 @@ function reviewProposal(files, source = proposal) {
   return { raw };
 }
 
-it('previews the MCP snapshot and diff without applying, then approves only the reviewed revision', async () => {
-  const { raw } = reviewProposal(proposal.files);
+it.each(['bar', 'queue', 'task'])('opens MCP text inline from the %s without fetching a PDF or applying changes', async entry => {
+  const read = get.getMockImplementation();
+  get.mockImplementation(path => path === reviewPath ? snapshot : read(path));
+  const { raw } = reviewProposal(entry === 'queue' ? [...proposal.files, attachment('panel.png')] : proposal.files);
   expect(root.textContent).toContain('CoreLatex MCP');
-  expect(button('逐条审查', root)?.disabled).toBe(false);
+  expect(button('草稿 PDF')).toBeUndefined();
+  expect(button('审查提案')).toBeUndefined();
   expect(await editor.applyProposalForReview([9], 'main.tex')).toBe(false);
-  await click('草稿 PDF', root);
-  expect(raw).toHaveBeenCalledWith(endpoint + '/proposals/9/pdf', expect.objectContaining({ cache: 'no-store' }));
-  await vi.waitFor(() => expect(document.querySelector('.draft-pdf canvas')).toBeTruthy());
-  await click('关闭', document.querySelector('.draft-pdf').closest('.el-dialog'));
-  await click('审查提案', root);
-  expect(document.querySelector('.proposal-item').textContent).toContain('CoreLatex MCP');
-  expect(button('应用并逐条审查')).toBeUndefined();
+  if (entry === 'task') editor.requestProposalReview('main.tex');
+  else if (entry === 'queue') {
+    await vi.waitFor(() => expect(document.querySelector('.text-review-row')).toBeTruthy());
+    await click('查看详情', document.querySelector('.text-review-row'));
+  } else await click('审查', root);
+  await vi.waitFor(() => expect(editor.diffReview).toMatchObject({ proposalId: 9, applied: false, current: 'new', hunkIdx: 0 }));
+  expect(document.querySelector('.proposal-item')).toBeNull();
+  expect(raw).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
   expect(editor.reviewCompileRequested).toBe(false);
-  post.mockImplementationOnce(async () => { pending = []; return {}; });
-  await click('应用此提案');
-  expect(post).toHaveBeenCalledWith(base + '/changesets/9/accept', {
-    filePath: 'main.tex', expectedRevision: 3, reviewedContentHash: 'snapshot',
-  });
-  expect(editor.reviewCompileRequested).toBe(true);
-  expect(root.querySelector('.cs-file')).toBeNull();
 });
 
-const attachment = (filePath, fileReview = 'add') => ({
-  filePath, fileReview, status: 'pending', applied: false, binary: true,
-  beforeBytes: fileReview === 'add' ? 0 : 120, afterBytes: 240,
+it('offers file decisions when a new empty MCP file has no text hunks', async () => {
+  const read = get.getMockImplementation();
+  get.mockImplementation(path => path === reviewPath ? { ...snapshot, base: '', current: '', missing: true } : read(path));
+  reviewProposal([{ ...proposal.files[0], adds: 0, dels: 0 }]);
+  await click('审查', root);
+  expect(editor.diffReview.hunks).toHaveLength(0);
+  expect([...root.querySelectorAll('.cs-file button')].map(b => b.textContent.trim())).toEqual(['撤销', '应用']);
+  expect(post).not.toHaveBeenCalled();
 });
 
-it('shows both PDF versions and the compiled draft for an attachment-only MCP proposal before approval', async () => {
+it('keeps proposal comparison available for competing edits to the same path', async () => {
+  pending = [proposal, { ...proposal, id: 10 }];
+  editor.pendingChangesets = pending;
+  const read = get.getMockImplementation();
+  get.mockImplementation(path => path === base + '/changesets/10/diff?file=main.tex'
+    ? { before: 'old', after: 'alternative', proposalRevision: 1, reviewedContentHash: 'other' } : read(path));
+  mount(ChangesetBar);
+  expect(button('审查', root)).toBeUndefined();
+  await click('审查提案', root);
+  expect(document.querySelectorAll('.proposal-item')).toHaveLength(2);
+  expect(button('草稿 PDF')).toBeUndefined();
+  expect(button('应用并逐条审查')).toBeUndefined();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('refreshes an open comparison when another agent revises or withdraws the same proposal', async () => {
+  pending = [manualProposal];
+  editor.pendingChangesets = pending;
+  mount(ChangesetBar);
+  post.mockRejectedValueOnce(Object.assign(new Error('文件已变化'), { status: 409 }));
+  await click('应用', root);
+  expect(document.querySelector('.proposal-item').textContent).toContain('new');
+  const read = get.getMockImplementation();
+  const latest = Promise.withResolvers();
+  get.mockImplementation(path => path === base + '/changesets/9/diff?file=main.tex' ? latest.promise : read(path));
+  pending = [{ ...proposal, proposalRevision: 4 }];
+  await editor.loadPendingChangesets({ notifyProposals: true });
+  await nextTick();
+  expect(button('应用此提案')).toBeUndefined();
+  latest.resolve({ before: 'old', after: 'revised', proposalRevision: 4, reviewedContentHash: 'new-proof', manualOnly: true });
+  await wait();
+  expect(document.querySelector('.proposal-item').textContent).toContain('revised');
+  editor.upsertChangeset({ ...manualProposal, status: 'reverted' });
+  await nextTick();
+  expect(document.querySelector('.proposal-item')).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('shows the two PDF attachment versions with the standard file review controls', async () => {
   const pdf = attachment('附图/figure 1.pdf', 'replace');
   const { raw } = reviewProposal([pdf]);
   await vi.waitFor(() => expect(document.querySelector('.review-check input')).toBeTruthy());
   const review = document.querySelector('.editor-file-review');
-  expect(button('草稿 PDF', root)).toBeTruthy();
-  expect(button('确认替换', review).disabled).toBe(true);
+  expect(button('草稿 PDF')).toBeUndefined();
   expect(raw.mock.calls.map(([path]) => path)).toEqual(['before', 'after'].map(side =>
     base + '/changesets/9/preview?file=' + encodeURIComponent(pdf.filePath) + '&side=' + side + '&revision=3&hash=snapshot'));
-  await click('草稿 PDF', review);
-  expect(raw).toHaveBeenLastCalledWith(endpoint + '/proposals/9/pdf', expect.objectContaining({ cache: 'no-store' }));
-  await vi.waitFor(() => expect(document.querySelector('.draft-pdf canvas')).toBeTruthy());
-  await click('关闭', document.querySelector('.draft-pdf').closest('.el-dialog'));
   expect(post).not.toHaveBeenCalled();
   expect(editor.reviewCompileRequested).toBe(false);
   expect(button('确认替换', review).disabled).toBe(true);
@@ -557,11 +717,54 @@ it('shows both PDF versions and the compiled draft for an attachment-only MCP pr
   expect(editor.reviewCompileRequested).toBe(true);
 });
 
+it('replaces the attachment preview and clears confirmation on a new round with the same proposal ID', async () => {
+  const pdf = attachment('figure.pdf', 'replace');
+  const { raw } = reviewProposal([pdf]);
+  const confirm = () => document.querySelector('.review-check input');
+  await vi.waitFor(() => expect(confirm()?.disabled).toBe(false));
+  confirm().click();
+  await nextTick();
+  expect(button('确认替换').disabled).toBe(false);
+  pending = [{ ...proposal, proposalRevision: 4, files: [{ ...pdf, afterBytes: 360 }] }];
+  await editor.loadPendingChangesets({ notifyProposals: true });
+  await vi.waitFor(() => expect(raw).toHaveBeenCalledTimes(4));
+  expect(raw.mock.calls.slice(2).map(([path]) => path)).toEqual(['before', 'after'].map(side =>
+    base + '/changesets/9/preview?file=figure.pdf&side=' + side + '&revision=4&hash=snapshot'));
+  await vi.waitFor(() => expect(confirm()?.checked).toBe(false));
+  expect(button('确认替换').disabled).toBe(true);
+  expect(root.querySelectorAll('.cs-file')).toHaveLength(1);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('keeps a dismissed attachment queue closed on text-only revisions and shows changed attachments once', async () => {
+  const image = { ...attachment('figure.png'), reviewRevision: 0 };
+  const { raw } = reviewProposal([...proposal.files, image]);
+  await vi.waitFor(() => expect(document.querySelector('.deletion-queue')).toBeTruthy());
+  await click('稍后处理');
+  const update = async revision => {
+    pending = [{ ...proposal, proposalRevision: 4 + revision, files: [
+      { ...proposal.files[0], reviewRevision: 1 }, { ...image, reviewRevision: revision },
+    ] }];
+    await editor.loadPendingChangesets({ notifyProposals: true });
+    await wait();
+  };
+  await update(0);
+  expect(document.querySelector('.deletion-queue')).toBeNull();
+  await update(1);
+  await vi.waitFor(() => expect(document.querySelectorAll('.deletion-queue .review-row')).toHaveLength(2));
+  expect(document.querySelectorAll('.review-row[aria-label="figure.png"]')).toHaveLength(1);
+  expect(raw).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
 it.each(['accept', 'revert'])('compiles the kept text when the last image decision completes a mixed proposal (%s)', async action => {
   const image = attachment('figures/new/panel.jpg');
   reviewProposal([...proposal.files, image]);
   const row = path => document.querySelector(`.review-row[aria-label="${path}"]`);
-  await vi.waitFor(() => expect(button('草稿 PDF', row(image.filePath))).toBeTruthy());
+  await vi.waitFor(() => expect(row(image.filePath)).toBeTruthy());
+  expect(button('查看详情', row(image.filePath))).toBeTruthy();
+  expect(button('草稿 PDF')).toBeUndefined();
+  expect(button('审查提案')).toBeUndefined();
   post.mockImplementationOnce(async () => {
     pending = [{ ...proposal, files: [{ ...proposal.files[0], status: 'accepted', applied: true }, image] }];
     return { changesets: pending, proposalResults: [{ id: 9, filePath: 'main.tex', expectedRevision: 3, status: 'accepted' }] };
@@ -571,7 +774,7 @@ it.each(['accept', 'revert'])('compiles the kept text when the last image decisi
     action: 'accept', proposals: [{ id: 9, filePath: 'main.tex', expectedRevision: 3 }],
   }));
   expect(editor.reviewCompileRequested).toBe(false);
-  expect(button('草稿 PDF', root)).toBeTruthy();
+  expect(button('查看详情', root)).toBeTruthy();
   post.mockImplementationOnce(async () => {
     pending = [];
     return { changeset: { ...proposal, status: 'accepted', files: [
@@ -621,7 +824,7 @@ it('does not give a regular attachment review an MCP draft or trigger compilatio
   expect(editor.reviewCompileRequested).toBe(false);
 });
 
-it('reopens the diff on a stale row approval and never compiles a rejected proposal', async () => {
+it.each(['accept', 'revert'])('reopens a stale approval and resolves only the reviewed revision (%s)', async action => {
   pending = [proposal];
   editor.pendingChangesets = pending;
   mount(ChangesetBar);
@@ -631,8 +834,14 @@ it('reopens the diff on a stale row approval and never compiles a rejected propo
     action: 'accept', proposals: [{ filePath: 'main.tex', id: 9, expectedRevision: 3 }],
   }));
   expect(document.body.textContent).toContain('提案预览已更新');
+  expect(document.querySelector('.proposal-item').textContent).toContain('CoreLatex MCP');
+  expect(button('应用并逐条审查')).toBeUndefined();
+  expect(button('草稿 PDF')).toBeUndefined();
   post.mockImplementationOnce(async () => { pending = []; return {}; });
-  await click('放弃此提案');
-  expect(post).toHaveBeenLastCalledWith(base + '/changesets/9/revert', { filePath: 'main.tex', expectedRevision: 3 });
-  expect(editor.reviewCompileRequested).toBe(false);
+  await click(action === 'accept' ? '应用此提案' : '放弃此提案');
+  expect(post).toHaveBeenLastCalledWith(base + '/changesets/9/' + action, {
+    filePath: 'main.tex', expectedRevision: 3, ...(action === 'accept' && { reviewedContentHash: 'snapshot' }),
+  });
+  expect(editor.reviewCompileRequested).toBe(action === 'accept');
+  expect(root.querySelector('.cs-file')).toBeNull();
 });

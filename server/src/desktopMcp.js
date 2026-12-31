@@ -9,7 +9,7 @@ import { checkedDirectory } from './services/desktopTexCatalog.js';
 import { requireProjectAccess } from './access.js';
 import { HttpError, asyncHandler } from './util.js';
 import { assertWorkAdmission } from './services/maintenance.js';
-import { createMcpTaskSession, McpError, mcpPreview, pruneMcpPreviews } from './services/desktopMcpTasks.js';
+import { createMcpTaskSession, McpError } from './services/desktopMcpTasks.js';
 import { desktopMcpWorkspace, publishMcpProfile, clearMcpProfile } from './services/desktopMcpWorkspace.js';
 import { desktopMcpActivity } from './services/desktopMcpActivity.js';
 import { mountMcpEditor } from './services/desktopMcpEditor.js';
@@ -226,12 +226,6 @@ export function mountDesktopMcp(app, user) {
       res.json({ ok: true });
     });
   }
-  pruneMcpPreviews();
-  app.get(route + '/proposals/:id/pdf', (req, res) => {
-    const { project, access } = requireProjectAccess(user, req.params.projectId);
-    if (access !== 'owner' || !/^[1-9]\d*$/.test(req.params.id)) throw new HttpError(404, '提案不存在。');
-    res.type('application/pdf').sendFile(mcpPreview(project.id, req.params.id));
-  });
   const updating = new Set();
   app.all(route, express.json({ limit: '2kb' }), asyncHandler(async (req, res) => {
     await ready;

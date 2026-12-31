@@ -51,7 +51,8 @@ export function desktopMcpActivity() {
     const { grant, projectId, taskId, intent, goal } = task;
     const record = { taskId, scope: grant.scope, intent, goal, state: result.state,
       summary: sanitizeToolText(result.summary, 8000), endedAt: Date.now(),
-      ...(result.proposal && { proposalId: result.proposal.id }) };
+      ...(result.proposal && { proposalId: result.proposal.id,
+        proposalFiles: result.proposal.files.map(file => ({ id: file.proposalId ?? result.proposal.id, path: file.path })) }) };
     recent.unshift({ grant, projectId, record });
     let count = 0;
     recent = recent.filter(item => item.projectId !== projectId || ++count <= 5).slice(0, 100);

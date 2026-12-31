@@ -76,7 +76,7 @@
             <el-switch v-model="form.agentConfig.allowWebAccess" />
           </div>
           <div class="switch-row">
-            <span><strong>修改需确认后应用</strong><small>开启后，Agent 的文件修改先作为待确认变更集，手动「应用」后才写入磁盘。<template v-if="DESKTOP">此模式下禁用脚本和工作区 TeX 编译。</template></small></span>
+            <span><strong>修改需确认后应用</strong><small><template v-if="DESKTOP">CoreAgent 和 MCP 可接着同一份待审稿修改。保留或应用后才写入项目。此模式下禁用脚本和工作区 TeX 编译。</template><template v-else>开启后，Agent 的文件修改先作为待确认变更集，手动「应用」后才写入磁盘。</template></small></span>
             <el-switch v-model="form.agentConfig.confirmBeforeApply" />
           </div>
         </template>

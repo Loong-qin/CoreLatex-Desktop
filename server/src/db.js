@@ -232,6 +232,7 @@ CREATE TABLE IF NOT EXISTS agent_drafts (
   published_version INTEGER NOT NULL DEFAULT 0,
   changeset_id INTEGER,
   review_fingerprint TEXT,
+  shared_review TEXT,
   requires_confirmation INTEGER NOT NULL DEFAULT 0,
   files_json TEXT NOT NULL DEFAULT '[]',
   state TEXT NOT NULL DEFAULT 'active',
@@ -381,27 +382,6 @@ CREATE INDEX IF NOT EXISTS idx_agent_runs_chat ON agent_runs(chat_id, created_at
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_active_chat ON agent_runs(chat_id)
   WHERE state IN ('running','waiting_for_user','cancelling');
 `);
-  // A desktop task owns one immutable proposal, including after review or
-  // revocation. Neither its connection secret nor a server API token is stored.
-  if (DESKTOP) d.exec(`
-    CREATE TABLE IF NOT EXISTS desktop_mcp_proposals (
-      changeset_id INTEGER PRIMARY KEY REFERENCES changesets(id) ON DELETE CASCADE,
-      grant_id TEXT NOT NULL,
-      task_id TEXT NOT NULL,
-      request_hash TEXT NOT NULL,
-      manual_only INTEGER NOT NULL DEFAULT 1 CHECK(manual_only = 1),
-      UNIQUE(grant_id, task_id)
-    );
-    -- Only partially reviewed files have a row. The live proposal in
-    -- changeset_files contains just the remaining delta for every reader.
-    CREATE TABLE IF NOT EXISTS desktop_mcp_file_reviews (
-      file_id INTEGER PRIMARY KEY REFERENCES changeset_files(id) ON DELETE CASCADE,
-      revision INTEGER NOT NULL,
-      accepted INTEGER NOT NULL,
-      original_before TEXT NOT NULL,
-      original_after TEXT NOT NULL
-    );
-  `);
   // Process restart cannot safely replay tool side effects. Persist an explicit
   // interrupted terminal state, retaining the event log for client recovery.
   d.transaction(() => {
@@ -414,6 +394,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_active_chat ON agent_runs(chat_
   })();
   if (!d.prepare('PRAGMA table_info(agent_drafts)').all().some((c) => c.name === 'requires_confirmation')) {
     d.exec('ALTER TABLE agent_drafts ADD COLUMN requires_confirmation INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!d.prepare('PRAGMA table_info(agent_drafts)').all().some(c => c.name === 'shared_review')) {
+    d.exec('ALTER TABLE agent_drafts ADD COLUMN shared_review TEXT');
   }
   if (!d.prepare('PRAGMA table_info(changeset_files)').all().some((c) => c.name === 'content_encoding')) {
     d.exec("ALTER TABLE changeset_files ADD COLUMN content_encoding TEXT NOT NULL DEFAULT 'utf8'");
@@ -448,6 +431,55 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_active_chat ON agent_runs(chat_
       END`);
     })();
   }
+  // Published drafts use one review policy regardless of their author. The
+  // per-file log is also the receipt for each contributing task or chat.
+  if (DESKTOP) d.transaction(() => {
+    const exists = name => !!d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+    if (exists('desktop_mcp_file_reviews'))
+      d.exec('ALTER TABLE desktop_mcp_file_reviews RENAME TO changeset_file_reviews');
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS changeset_file_reviews (
+        file_id INTEGER PRIMARY KEY REFERENCES changeset_files(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        accepted INTEGER NOT NULL,
+        original_before TEXT NOT NULL,
+        original_after TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS changeset_file_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_id INTEGER NOT NULL REFERENCES changeset_files(id) ON DELETE CASCADE,
+        chat_id INTEGER,
+        grant_id TEXT,
+        task_id TEXT,
+        request_hash TEXT,
+        CHECK ((chat_id IS NOT NULL AND grant_id IS NULL AND task_id IS NULL) OR
+               (chat_id IS NULL AND grant_id IS NOT NULL AND task_id IS NOT NULL AND request_hash IS NOT NULL)),
+        UNIQUE(grant_id, task_id, file_id)
+      );
+      CREATE INDEX IF NOT EXISTS changeset_revision_file ON changeset_file_revisions(file_id);
+    `);
+    if (d.prepare('PRAGMA table_info(changesets)').all().some(c => c.name === 'manual_only')) return;
+    d.exec('ALTER TABLE changesets ADD COLUMN manual_only INTEGER NOT NULL DEFAULT 0');
+    if (exists('desktop_mcp_proposals')) d.exec(`
+      UPDATE changesets SET manual_only=1 WHERE id IN (SELECT changeset_id FROM desktop_mcp_proposals);
+      INSERT INTO changeset_file_revisions(file_id,grant_id,task_id,request_hash)
+        SELECT f.id,m.grant_id,m.task_id,m.request_hash FROM desktop_mcp_proposals m
+        JOIN changeset_files f ON m.changeset_id=f.changeset_id;
+      DROP TABLE desktop_mcp_proposals;
+    `);
+    // Adopt already published, unapplied chat drafts. Never promote an
+    // interrupted checkpoint, or replay a change that has reached disk.
+    d.exec(`
+      UPDATE changesets SET manual_only=1 WHERE status='pending' AND chat_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM changeset_files f WHERE f.changeset_id=changesets.id AND f.status='pending' AND f.applied=1)
+        AND NOT EXISTS (SELECT 1 FROM agent_drafts d WHERE d.changeset_id=changesets.id AND d.state='active' AND d.version>d.published_version);
+      INSERT INTO changeset_file_revisions(file_id,chat_id)
+        SELECT f.id,c.chat_id FROM changeset_files f JOIN changesets c ON f.changeset_id=c.id
+        WHERE c.manual_only=1 AND c.chat_id IS NOT NULL;
+      UPDATE agent_drafts SET state='closed' WHERE state='active' AND version=published_version
+        AND changeset_id IN (SELECT id FROM changesets WHERE manual_only=1);
+    `);
+  })();
   // 轻量迁移：老库补 steps 列（时间线步骤，老数据为空数组）
   try {
     d.exec("ALTER TABLE chat_messages ADD COLUMN steps TEXT DEFAULT '[]'");

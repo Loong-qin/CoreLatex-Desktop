@@ -85,7 +85,7 @@ test('paired MCP stdio imports an external PDF for draft compilation and separat
   await once(server, 'listening');
   const url = 'http://127.0.0.1:' + server.address().port + '/api/projects/paper/';
   async function api(route, body, expected = 200) {
-    const response = await fetch(url + route, {
+    const response = await fetch(new URL(route, url), {
       method: body ? 'POST' : 'GET', body: JSON.stringify(body),
       headers: { 'X-CoreLatex-Window': session.key, 'Content-Type': 'application/json' },
     });
@@ -97,6 +97,7 @@ test('paired MCP stdio imports an external PDF for draft compilation and separat
   const id = getDb().prepare("INSERT INTO projects(name,owner_id,public_id,tex_version) VALUES('论文',?,'paper','system')")
     .run(session.user.id).lastInsertRowid;
   const root = projectDir(id), main = path.join(root, 'main.tex');
+  const obsolete = path.join(root, 'obsolete.tex');
   const localPath = path.join(temp, '外部 插图.pdf'), targetPath = 'figs/ramp.pdf', target = path.join(root, targetPath);
   const pdf = figurePdf(), sha256 = hash('sha256', pdf);
   const asset = { localPath, sha256, targetPath };
@@ -106,10 +107,12 @@ test('paired MCP stdio imports an external PDF for draft compilation and separat
   const revised = paper.replace('missing.pdf', targetPath);
   fs.mkdirSync(root, { recursive: true });
   fs.writeFileSync(main, paper);
+  fs.writeFileSync(obsolete, 'old content');
   fs.writeFileSync(localPath, pdf);
   function unchanged() {
     assert.equal(fs.existsSync(target), false);
     assert.equal(fs.readFileSync(main, 'utf8'), paper);
+    assert.equal(fs.readFileSync(obsolete, 'utf8'), 'old content');
   }
 
   const { config } = await api('desktop-mcp', { mode: 'repair', extended: true });
@@ -133,6 +136,7 @@ test('paired MCP stdio imports an external PDF for draft compilation and separat
   fs.unlinkSync(localPath); // Compilation and review must use the exact imported snapshot.
   const { version } = await call('read_file', { path: 'main.tex' });
   await call('edit_draft', { path: 'main.tex', version, search: 'missing.pdf', replace: targetPath });
+  await call('delete_file', { path: 'obsolete.tex' });
   const summary = { summary: '已导入插图并修复引用。' };
   await call('finish_task', summary, 'COMPILE_REQUIRED');
   if (!nativeTex) {
@@ -151,19 +155,43 @@ test('paired MCP stdio imports an external PDF for draft compilation and separat
   const review = 'changesets/' + proposal.id;
   const { changeset } = await api(review);
   assert.equal(changeset.manualOnly, true);
-  assert.deepEqual(changeset.files.map(f => f.filePath).sort(), [targetPath, 'main.tex']);
+  assert.deepEqual(changeset.files.map(f => f.filePath).sort(), [targetPath, 'main.tex', 'obsolete.tex']);
   assert.ok(changeset.files.every(f => !f.applied && f.status === 'pending'));
-  const preview = await api('desktop-mcp/proposals/' + proposal.id + '/pdf');
+  const job = await api('compile', {});
+  assert.equal(job.reviewPreview, true);
+  const preview = await api(job.pdfUrl);
   assert.equal(preview.subarray(0, 5).toString(), '%PDF-');
   unchanged();
 
+  // The original PDF has been removed and the project copy is still awaiting approval.
+  // A new task can compile this manuscript only if it inherits the staged attachment.
+  const repair = { intent: 'repair', goal: '调整插图宽度' };
+  const followup = await call('connect_task', repair);
+  assert.equal((await call('read_file', { path: 'main.tex', view: 'project' })).content, paper);
+  const draft = await call('read_file', { path: 'main.tex' });
+  await call('edit_file', { path: 'main.tex', search: '3cm', replace: '4cm' });
+  assert.equal(draft.content, revised);
+  const files = (await call('list_files')).files;
+  assert.ok(files.some(f => f.path === targetPath && f.staged));
+  assert.ok(!files.some(f => f.path === 'obsolete.tex'));
+  const recompiled = await call('compile_and_preview');
+  assert.equal(recompiled.status, 'succeeded', JSON.stringify(recompiled).slice(0, 700));
+  assert.equal(recompiled.attempted, true);
+  unchanged();
+  const next = await call('finish_task', { summary: '已调整插图宽度。' });
+  assert.equal(next.state, 'review_ready');
+  assert.equal(next.proposal.id, proposal.id);
+  unchanged();
+
   const figure = await api(review + '/diff?' + new URLSearchParams({ file: targetPath }));
+  assert.ok(figure.proposalRevision > changeset.proposalRevision);
   assert.equal(figure.fileReview, 'add');
   assert.equal(figure.afterBytes, pdf.length);
   const bytes = await api(review + '/preview?' + new URLSearchParams({ file: targetPath, side: 'after',
     revision: figure.proposalRevision, hash: figure.reviewedContentHash }));
   assert.ok(bytes.equals(pdf));
   const approval = { filePath: targetPath, expectedRevision: figure.proposalRevision, reviewedContentHash: figure.reviewedContentHash };
+  await api(review + '/accept', { ...approval, expectedRevision: changeset.proposalRevision, confirmFile: true }, 409);
   await api(review + '/accept', approval, 409);
   unchanged();
   await api(review + '/accept', { ...approval, confirmFile: true });
@@ -171,12 +199,19 @@ test('paired MCP stdio imports an external PDF for draft compilation and separat
   assert.equal(fs.readFileSync(main, 'utf8'), paper);
   assert.equal((await call('task_status')).state, 'review_ready');
 
+  const removal = await api(review + '/diff?file=obsolete.tex');
+  assert.equal(removal.fileReview, 'delete');
+  await api(review + '/accept', { filePath: 'obsolete.tex', expectedRevision: removal.proposalRevision,
+    reviewedContentHash: removal.reviewedContentHash, confirmDeletion: true });
+  assert.equal(fs.existsSync(obsolete), false);
   const text = await api(review + '/diff?file=main.tex');
+  const final = revised.replace('3cm', '4cm');
   assert.equal(text.before, paper);
-  assert.equal(text.after, revised);
+  assert.equal(text.after, final);
   await api(review + '/accept', { filePath: 'main.tex', expectedRevision: text.proposalRevision,
     reviewedContentHash: text.reviewedContentHash });
-  assert.equal(fs.readFileSync(main, 'utf8'), revised);
+  assert.equal(fs.readFileSync(main, 'utf8'), final);
   assert.ok(fs.readFileSync(target).equals(pdf));
   assert.equal((await call('task_status', { taskId: task.taskId })).state, 'accepted');
+  assert.equal((await call('task_status', { taskId: followup.taskId })).state, 'accepted');
 });

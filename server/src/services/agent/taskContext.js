@@ -1,9 +1,12 @@
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
-import { projectDir } from '../../config.js';
+import { DESKTOP, projectDir } from '../../config.js';
+import { getDb } from '../../db.js';
 import { flushProjectRooms } from '../../collab.js';
 import { HttpError, safeJoin } from '../../util.js';
 import { readChatRunHistory, stripContextWrappers } from './chatRunHistory.js';
+import { getReviewSnapshot } from './changesets.js';
+import { reviewFileTarget } from './fileBatch.js';
+import { fileHash } from './fileState.js';
 import { selectionFocus } from './manuscriptContext.js';
 import { isReviewStatusQuestion, requestsReviewAction } from './deliveryPipeline.js';
 
@@ -57,6 +60,28 @@ const SELECTION_ACTIONS = {
   },
 };
 
+function savedSelectionFile(projectId, file) {
+  const root = projectDir(projectId);
+  if (!DESKTOP) {
+    const abs = safeJoin(root, file);
+    return fs.existsSync(abs) && fs.statSync(abs).isFile() ? abs : null;
+  }
+  const { abs, stat } = reviewFileTarget(root, file);
+  if (stat && stat.nlink !== 1) throw new HttpError(403, '不能访问硬链接文件');
+  return stat ? abs : null;
+}
+
+// The desktop review editor displays the merged proposal, including proposed
+// new files. Read only that file and never take a proposal ID from the client.
+function pendingReviewContent(projectId, file) {
+  const rows = getDb().prepare(`SELECT c.id FROM changesets c
+    JOIN changeset_files f ON f.changeset_id=c.id
+    WHERE c.manual_only=1 AND c.project_id=? AND f.file_path=? AND c.status='pending' AND f.status='pending'
+      AND f.applied=0 AND f.content_encoding='utf8' AND f.after_content IS NOT NULL LIMIT 2`).all(projectId, file);
+  if (rows.length > 1) throw new HttpError(409, '同一文件有多份待审修改，请先核对：' + file);
+  return rows.length ? getReviewSnapshot(projectId, file, rows[0].id).current : null;
+}
+
 // Keep coordinates and a digest, never a second copy of a manuscript in
 // the chat. Initial requests and recovery must pass the same selection check.
 export function selectionTask(projectId, input) {
@@ -66,16 +91,24 @@ export function selectionTask(projectId, input) {
     throw new HttpError(400, '选区无效');
   }
   const spec = SELECTION_ACTIONS[action];
-  const abs = safeJoin(projectDir(projectId), file);
-  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new HttpError(404, '文件不存在');
-  flushProjectRooms(projectId);
-  const content = fs.readFileSync(abs, 'utf8');
-  const selected = content.slice(start, end);
-  const hash = createHash('sha256').update(selected).digest('hex');
-  if (end > content.length || (typeof selectionText === 'string' && selectionText !== selected) ||
-      (selectionHash != null && selectionHash !== hash)) {
-    throw new HttpError(409, '选区内容已变化，请重新选择后重试');
+  function match(content) {
+    if (content === null || end > content.length) return null;
+    const selected = content.slice(start, end);
+    if (typeof selectionText === 'string' && selectionText !== selected) return null;
+    const hash = fileHash(selected);
+    return selectionHash != null && selectionHash !== hash ? null : { content, selected, hash };
   }
+  const abs = savedSelectionFile(projectId, file);
+  if (abs) flushProjectRooms(projectId);
+  const disk = abs && match(fs.readFileSync(abs, 'utf8'));
+  // Legacy coordinates alone can identify only a saved file. Never search
+  // elsewhere for a moved passage or trust unsaved review edits as source.
+  const hasEvidence = typeof selectionText === 'string' || typeof selectionHash === 'string';
+  const pending = !disk && DESKTOP && hasEvidence ? pendingReviewContent(projectId, file) : null;
+  if (!abs && pending === null) throw new HttpError(404, '文件不存在');
+  const selection = disk ?? match(pending);
+  if (!selection) throw new HttpError(409, '选区内容已变化，请重新选择后重试');
+  const { content, selected, hash } = selection;
   return {
     display: '[' + spec.label + '] ' + file + '：' + selected.slice(0, 120) + (selected.length > 120 ? '…' : ''),
     context: { action, file, start, end, selectionHash: hash },

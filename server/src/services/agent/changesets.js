@@ -48,9 +48,8 @@ function statDiff(before, after, limits) {
 function loadChangeset(db, changesetId) {
   const cs = db.prepare('SELECT * FROM changesets WHERE id = ?').get(changesetId);
   if (!cs) throw new HttpError(404, '变更集不存在');
-  if (DESKTOP && db.prepare('SELECT manual_only FROM desktop_mcp_proposals WHERE changeset_id=?').get(cs.id)?.manual_only) {
+  if (cs.manual_only && cs.chat_id == null) {
     cs.externalAgent = 'CoreLatex MCP';
-    cs.manual_only = 1;
   } else if (cs.chat_id == null) {
     const source = db.prepare('SELECT agent_name FROM external_proposals WHERE changeset_id = ?').get(cs.id);
     if (source) cs.externalAgent = source.agent_name;
@@ -108,7 +107,7 @@ function pendingRows(db, changesetId, filePath, unappliedOnly = false) {
 function diskContent(dir, row) { return currentContent(dir, row.file_path, row.content_encoding || 'utf8'); }
 
 function planProposal(dir, row, cs, { requireOriginal = false } = {}) {
-  const current = cs.externalAgent ? readSource(dir, row.file_path) : diskContent(dir, row);
+  const current = cs.manual_only || cs.externalAgent ? readSource(dir, row.file_path) : diskContent(dir, row);
   const before = row.before_content ?? null;
   const after = row.after_content ?? '';
   if (requireOriginal && current !== before) throw conflictError([row.file_path]);
@@ -151,6 +150,16 @@ export function filterMeaningfulChanges(files = []) {
   });
 }
 
+function appendFile(db, id, file, diffLimits) {
+  const encoding = file.encoding === 'base64' ? 'base64' : 'utf8';
+  const { adds, dels } = encoding === 'base64' ? { adds: 0, dels: 0 } : statDiff(file.before, file.after, diffLimits);
+  const info = db.prepare(`INSERT INTO changeset_files
+    (changeset_id,file_path,before_content,after_content,content_encoding,adds,dels,status)
+    VALUES (?,?,?,?,?,?,?,'pending')`).run(id, file.path, file.before, file.after, encoding, adds, dels);
+  return { fileId: info.lastInsertRowid, entry: { filePath: file.path, adds, dels, status: 'pending', binary: false,
+    ...fileReviewFields({ file_path: file.path, before_content: file.before, after_content: file.after, content_encoding: encoding }) } };
+}
+
 export function createChangeset({ projectId, chatId, files, diffLimits }) {
   files = filterMeaningfulChanges(files);
   if (!files.length) return { id: null, files: [] };
@@ -159,16 +168,7 @@ export function createChangeset({ projectId, chatId, files, diffLimits }) {
     const info = db.prepare("INSERT INTO changesets (project_id, chat_id, status, applied) VALUES (?,?,'pending',0)")
       .run(projectId, chatId ?? null);
     const id = Number(info.lastInsertRowid);
-    const insert = db.prepare('INSERT INTO changeset_files (changeset_id,file_path,before_content,after_content,content_encoding,adds,dels,status) VALUES (?,?,?,?,?,?,?,?)');
-    const out = [];
-    for (const file of files) {
-      const encoding = file.encoding === 'base64' ? 'base64' : 'utf8';
-      const { adds, dels } = encoding === 'base64' ? { adds: 0, dels: 0 } : statDiff(file.before, file.after, diffLimits);
-      insert.run(id, file.path, file.before, file.after, encoding, adds, dels, 'pending');
-      out.push({ filePath: file.path, adds, dels, status: 'pending', binary: false,
-        ...fileReviewFields({ file_path: file.path, before_content: file.before, after_content: file.after, content_encoding: encoding }) });
-    }
-    return { id, files: out };
+    return { id, files: files.map(file => appendFile(db, id, file, diffLimits).entry) };
   })();
 }
 
@@ -217,8 +217,8 @@ export function applyChangeset(changesetId, { allOrNothing = false, filePath = u
   const db = getDb();
   const cs = loadChangeset(db, changesetId);
   // Includes automatic delivery, recovery and the UI's apply-before-review
-  // shortcut. An MCP row can become applied only in the acceptance transaction.
-  if (cs.manual_only) throw new HttpError(409, 'MCP 提案须在「合并更改」中确认，不能先应用再审查');
+  // shortcut. A staged row can become applied only in the acceptance transaction.
+  if (cs.manual_only) throw new HttpError(409, '待审稿须在「合并更改」中确认，不能先应用再审查');
   if (expectedRevision !== undefined) assertProposalRevision(cs, expectedRevision);
   flushProjectRooms(cs.project_id, { strict: true });
   const dir = projectDir(cs.project_id);
@@ -287,7 +287,7 @@ export function setReviewBase(projectId, filePath, content) {
 /** Read one synchronized snapshot; callers must not fetch base and current separately. */
 export function getReviewSnapshot(projectId, filePath, proposalId) {
   flushProjectRooms(projectId, { strict: true });
-  if (proposalId !== undefined) return readMcpReview(getDb(), projectId, filePath, proposalId).snapshot;
+  if (proposalId !== undefined) return readDraftReview(getDb(), projectId, filePath, proposalId).snapshot;
   const current = currentContent(projectDir(projectId), filePath);
   return withReviewProof(projectId, filePath, synchronizeReviewState(projectId, filePath, current));
 }
@@ -340,7 +340,7 @@ function recordTextDecision(projectId, filePath, action, base, current) {
 }
 
 export function resolveReviewHunk(projectId, filePath, request) {
-  if (request.proposalId !== undefined) return resolveMcpHunk(projectId, filePath, request);
+  if (request.proposalId !== undefined) return resolveDraftHunk(projectId, filePath, request);
   const snapshot = getReviewSnapshot(projectId, filePath);
   const edited = request.editedText !== undefined;
   const observed = !edited && !matchesReviewSnapshot(snapshot, request.revision, request.current, request.reviewProof)
@@ -362,68 +362,70 @@ export function resolveReviewHunk(projectId, filePath, request) {
   return { ...withReviewProof(projectId, filePath, result), resolved: true, changesets: listChangesets(projectId, 'pending') };
 }
 
-// For MCP, base is the author's actual file and current is a virtual draft.
-// An MCP proof must never be usable for a rolling (already applied) review.
+// For a staged proposal, base is the author's actual file and current is a virtual draft.
+// A staged proof must never be usable for a rolling (already applied) review.
 // A decision in another file invalidates whole-proposal approvals, but leaves
 // this file's signed review and the author's local edits usable.
-function mcpSnapshot(cs, row, base, current, revision, pending = true) {
+function draftSnapshot(cs, row, base, current, revision, pending = true) {
   const missing = base === null;
   const snapshot = { proposalId: cs.id, missing, base: base ?? '', current, revision, pending };
   if (pending) snapshot.reviewProof = signReviewSnapshot(cs.project_id, row.file_path,
-    `mcp:${cs.id}:${row.id}:${Number(missing)}`, snapshot);
+    `draft:${cs.id}:${row.id}:${Number(missing)}`, snapshot);
   return snapshot;
 }
 
-function readMcpReview(db, projectId, filePath, id) {
+function readDraftReview(db, projectId, filePath, id) {
   const { cs, row } = pendingReviewRow(db, projectId, id, filePath);
   if (!cs.manual_only || row.applied || row.content_encoding !== 'utf8' || rowReviewKind(row))
-    throw new HttpError(409, '请选择待审的 MCP 文本提案');
+    throw new HttpError(409, '请选择待审的文本提案');
   assertNoAppliedReview(db, projectId, filePath);
   const proposal = planProposal(projectDir(projectId), row, cs);
-  return { cs, row, proposal, snapshot: pendingMcpSnapshot(db, cs, proposal) };
+  return { cs, row, proposal, snapshot: pendingDraftSnapshot(db, cs, proposal) };
 }
 
-function pendingMcpSnapshot(db, cs, { row, current, content }) {
-  const revision = db.prepare('SELECT revision FROM desktop_mcp_file_reviews WHERE file_id=?').pluck().get(row.id) ?? 0;
-  return mcpSnapshot(cs, row, current, content, revision);
+function pendingDraftSnapshot(db, cs, { row, current, content }) {
+  const revision = db.prepare(`SELECT count(*) - 1 + COALESCE(
+    (SELECT revision FROM changeset_file_reviews WHERE file_id=?), 0)
+    FROM changeset_file_revisions WHERE file_id=?`).pluck().get(row.id, row.id);
+  return draftSnapshot(cs, row, current, content, revision);
 }
 
-function assertMcpSnapshot(snapshot, input) {
+function assertDraftSnapshot(snapshot, input) {
   if ((input.proposalId !== undefined && input.proposalId !== snapshot.proposalId)
     || (input.missing !== undefined && input.missing !== snapshot.missing))
     throw new HttpError(409, '提案已变化，请刷新后重试');
   assertEditableSnapshot(snapshot, input);
 }
 
-function checkMcpText(text) {
+function checkDraftText(text) {
   if (Buffer.byteLength(text) > MAX_BYTES) throw new HttpError(413, '单个文本文件不能超过 1 MiB');
 }
 
 // Keep applied=0 until the last decision. Existing diff, bulk approval and
 // restart paths then see only the remaining edits, never the original draft.
-function saveMcpProgress(db, row, snapshot, next, accept) {
+function saveDraftProgress(db, row, snapshot, next, accept) {
   const { adds, dels } = statDiff(next.base, next.current);
-  db.prepare(`INSERT INTO desktop_mcp_file_reviews(file_id,revision,accepted,original_before,original_after)
+  db.prepare(`INSERT INTO changeset_file_reviews(file_id,revision,accepted,original_before,original_after)
     VALUES(?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET
-      revision=excluded.revision, accepted=MAX(accepted,excluded.accepted)`)
-    .run(row.id, snapshot.revision + 1, Number(accept), snapshot.base, snapshot.current);
+      revision=revision+1, accepted=MAX(accepted,excluded.accepted)`)
+    .run(row.id, 1, Number(accept), snapshot.base, snapshot.current);
   const result = db.prepare(`UPDATE changeset_files SET before_content=?, after_content=?, adds=?, dels=?
     WHERE id=? AND status='pending' AND applied=0`).run(next.base, next.current, adds, dels, row.id);
   if (!result.changes) throw conflictError([row.file_path]);
 }
 
-function resolveMcpHunk(projectId, filePath, request) {
+function resolveDraftHunk(projectId, filePath, request) {
   flushProjectRooms(projectId, { strict: true });
   const db = getDb();
   const accept = request.action === 'accept';
   let review, next, result;
   commitFileBatch(db, { project_id: projectId }, () => {
-    review = readMcpReview(db, projectId, filePath, request.proposalId);
+    review = readDraftReview(db, projectId, filePath, request.proposalId);
     const { snapshot, proposal } = review;
-    assertMcpSnapshot(snapshot, request);
+    assertDraftSnapshot(snapshot, request);
     next = planReviewHunk(snapshot, request);
     if (!accept) return [];
-    checkMcpText(next.base);
+    checkDraftText(next.base);
     const write = proposalWrite({ ...proposal, content: next.base });
     if (write) checkReviewGrowth(db, projectId, [write]);
     return write ? [write] : [];
@@ -431,13 +433,13 @@ function resolveMcpHunk(projectId, filePath, request) {
     const { cs, row, snapshot, proposal } = review;
     if (!writes.length && readSource(projectDir(projectId), filePath) !== proposal.current) throw conflictError([filePath]);
     const pending = next.base !== next.current;
-    if (pending) saveMcpProgress(db, row, snapshot, next, accept);
+    if (pending) saveDraftProgress(db, row, snapshot, next, accept);
     else settleReviewDecisions(db, [{ cs, row, proposal: accept ? { ...proposal, content: next.base } : null }],
       accept ? 'accepted' : 'reverted');
     const updated = db.prepare('UPDATE changesets SET proposal_revision=proposal_revision+1 WHERE id=? AND proposal_revision=?')
       .run(cs.id, cs.proposal_revision);
     if (!updated.changes) throw conflictError([filePath]);
-    result = mcpSnapshot(cs, row, accept ? next.base : proposal.current, next.current, snapshot.revision + 1, pending);
+    result = draftSnapshot(cs, row, accept ? next.base : proposal.current, next.current, snapshot.revision + 1, pending);
   });
   return { ...result, resolved: true, changesets: listChangesets(projectId, 'pending') };
 }
@@ -486,7 +488,7 @@ function planPendingReview(db, projectId, dir, input, action, fileReview) {
   const inline = ['edits', 'reviewProof', 'current', 'revision', 'base', 'missing', 'proposalId']
     .some(key => input[key] !== undefined);
   if (inline && (fileReview || !cs.manual_only || action !== 'accept' || row.content_encoding !== 'utf8'))
-    throw new HttpError(400, '仅可在保留 MCP 文本提案时提交审阅快照');
+    throw new HttpError(400, '仅可在保留文本提案时提交审阅快照');
   const kind = rowReviewKind(row);
   if (fileReview) {
     if (!kind || input.kind !== kind || input.applied !== !!row.applied)
@@ -503,10 +505,10 @@ function planPendingReview(db, projectId, dir, input, action, fileReview) {
   if (cs.manual_only) {
     if (reviewed && input.reviewedContentHash !== proposalContentHash(proposal, cs)) throw conflictError([filePath]);
     if (inline) {
-      const snapshot = pendingMcpSnapshot(db, cs, proposal);
-      assertMcpSnapshot(snapshot, input);
+      const snapshot = pendingDraftSnapshot(db, cs, proposal);
+      assertDraftSnapshot(snapshot, input);
       if (input.edits?.length) proposal.content = applyReviewEdits(snapshot, input);
-      checkMcpText(proposal.content);
+      checkDraftText(proposal.content);
     }
   } else if (proposal.overlap) throw conflictError([filePath]);
   return { cs, row, proposal, write: proposalWrite(proposal) };
@@ -649,7 +651,7 @@ function deletionProject(db, projectId) {
   return project;
 }
 
-// Only desktop MCP tools can submit external attachments or deletions.
+// Staged attachments and deletions must pass the same project path checks.
 // Recheck the external path policy as well as the native file review rules.
 function fileReviewRoot(cs, filePath) {
   const dir = projectDir(cs.project_id);
@@ -743,8 +745,8 @@ export function reviewCompileFile(projectId, { id, filePath }, draft) {
   if (proposal.overlap) throw conflictError([filePath]);
   if (!draft) return { ...file, after: proposal.content };
   if (!cs.manual_only || draft.proposalId !== id) throw conflictError([filePath]);
-  const after = applyReviewEdits(pendingMcpSnapshot(db, cs, proposal), draft);
-  checkMcpText(after);
+  const after = applyReviewEdits(pendingDraftSnapshot(db, cs, proposal), draft);
+  checkDraftText(after);
   return { ...file, after };
 }
 
@@ -769,9 +771,9 @@ function planFileReview(db, cs, row, action, input) {
 // A discarded remainder cannot undo an earlier acceptance. Preserve the
 // historical diff even when the final decision is a whole-file discard and
 // the target can no longer be read. No draft text is written here.
-function finishMcpProgress(db, fileId, proposal) {
+function finishDraftProgress(db, fileId, proposal) {
   if (!DESKTOP) return false;
-  const progress = db.prepare(`SELECT r.*, f.before_content FROM desktop_mcp_file_reviews r
+  const progress = db.prepare(`SELECT r.*, f.before_content FROM changeset_file_reviews r
     JOIN changeset_files f ON f.id=r.file_id WHERE r.file_id=?`).get(fileId);
   if (!progress) return false;
   const accepted = !!(proposal || progress.accepted);
@@ -782,8 +784,51 @@ function finishMcpProgress(db, fileId, proposal) {
     WHERE id=? AND status='pending' AND applied=0`)
     .run(accepted ? 'accepted' : 'reverted', Number(accepted), before, after, adds, dels, fileId);
   if (!result.changes) throw new HttpError(409, '待审提案已变化，请刷新后重试');
-  db.prepare('DELETE FROM desktop_mcp_file_reviews WHERE file_id=?').run(fileId);
+  db.prepare('DELETE FROM changeset_file_reviews WHERE file_id=?').run(fileId);
   return true;
+}
+
+// One publication path for every staged manuscript. Its first author sets
+// the source label. A revision records only the files changed in this round.
+// The caller owns the transaction, including checkpoint/receipt bookkeeping.
+export function persistReviewRound(db, projectId, { added, revised }, { chatId, grantId, taskId, digest }) {
+  const changed = new Set(revised.map(({ row }) => row.changesetId));
+  const record = db.prepare(`INSERT INTO changeset_file_revisions(file_id,chat_id,grant_id,task_id,request_hash)
+    VALUES(?,?,?,?,?)`);
+  const log = fileId => record.run(fileId, chatId ?? null, grantId ?? null, taskId ?? null, digest ?? null);
+  const diffLimits = { timeout: 150, maxEditLength: 4000 };
+  for (const { row, file } of revised) {
+    log(row.id);
+    if (!file) {
+      // Returning to the saved text retires only the still-pending hunks.
+      if (!finishDraftProgress(db, row.id))
+        db.prepare("UPDATE changeset_files SET status='reverted' WHERE id=?").run(row.id);
+      continue;
+    }
+    const { adds, dels } = file.encoding === 'base64' ? { adds: 0, dels: 0 }
+      : statDiff(file.before, file.after, diffLimits);
+    const update = db.prepare(`UPDATE changeset_files SET before_content=?, after_content=?, content_encoding=?, adds=?, dels=?
+      WHERE id=? AND status='pending' AND applied=0`)
+      .run(file.before, file.after, file.encoding || 'utf8', adds, dels, row.id);
+    if (!update.changes) throw conflictError([row.path]);
+  }
+  // A new chapter or figure belongs with the manuscript that references
+  // it. Never reuse a previously settled row or guess between several groups.
+  let created;
+  if (added.length) {
+    const target = changed.size === 1 ? revised[0].row.changesetId : null;
+    const free = target && added.every(file =>
+      !db.prepare('SELECT 1 FROM changeset_files WHERE changeset_id=? AND file_path=?').get(target, file.path));
+    if (!free) created = Number(db.prepare(`INSERT INTO changesets(project_id,chat_id,status,applied,manual_only)
+      VALUES(?,?,'pending',0,1)`).run(projectId, chatId ?? null).lastInsertRowid);
+    for (const file of added) log(appendFile(db, created ?? target, file, diffLimits).fileId);
+  }
+  for (const id of changed) {
+    db.prepare('UPDATE changesets SET proposal_revision=proposal_revision+1 WHERE id=?').run(id);
+    refreshStatus(db, id);
+  }
+  if (created) changed.add(created);
+  return [...changed];
 }
 
 function settleReviewDecisions(db, decisions, status) {
@@ -791,7 +836,7 @@ function settleReviewDecisions(db, decisions, status) {
   for (const { cs, row, kind, proposal } of decisions) {
     assertProposalRevision(loadChangeset(db, cs.id), cs.proposal_revision);
     changed.add(cs.id);
-    if (cs.manual_only && finishMcpProgress(db, row.id, proposal)) continue;
+    if (cs.manual_only && finishDraftProgress(db, row.id, proposal)) continue;
     const result = db.prepare(`UPDATE changeset_files SET status=?, applied=?
       WHERE id=? AND changeset_id=? AND status='pending' AND applied=?`)
       .run(status, status === 'accepted' ? 1 : row.applied, row.id, cs.id, row.applied);
@@ -830,7 +875,7 @@ export function acceptChangeset(changesetId, filePath, expectedRevision, reviewe
   assertProposalRevision(cs, expectedRevision);
   if (cs.manual_only && !confirmDeletion && !confirmFile) {
     if (!filePath || !reviewedContentHash)
-      throw new HttpError(409, '请在「合并更改」中核对 MCP 提案后再应用');
+      throw new HttpError(409, '请在「合并更改」中核对提案后再应用');
     resolveReviewFiles(cs.project_id, { action: 'accept', files: [],
       proposals: [{ id: cs.id, filePath, expectedRevision, reviewedContentHash }] });
     return getChangeset(cs.id);
@@ -921,8 +966,10 @@ export function revertChangeset(changesetId, filePath, expectedRevision) {
 export function getChangeset(changesetId) {
   const db = getDb();
   const cs = loadChangeset(db, changesetId);
-  const partial = cs.manual_only && new Set(db.prepare(`SELECT r.file_id FROM desktop_mcp_file_reviews r
-    JOIN changeset_files f ON f.id=r.file_id WHERE f.changeset_id=? AND r.accepted=1`).pluck().all(changesetId));
+  const progress = cs.manual_only && new Map(db.prepare(`SELECT f.id, r.accepted,
+      COALESCE(r.revision,0) + (SELECT count(*) - 1 FROM changeset_file_revisions WHERE file_id=f.id) AS revision
+    FROM changeset_files f LEFT JOIN changeset_file_reviews r ON r.file_id=f.id
+    WHERE f.changeset_id=? AND f.status='pending'`).all(changesetId).map(r => [r.id, r]));
   const files = db
     .prepare('SELECT id, file_path, adds, dels, status, applied, content_encoding, before_content, after_content FROM changeset_files WHERE changeset_id = ? ORDER BY id')
     .iterate(changesetId);
@@ -935,7 +982,8 @@ export function getChangeset(changesetId) {
     applied: !!cs.applied,
     createdAt: cs.created_at,
     files: Array.from(files, (f) => ({ filePath: f.file_path, adds: f.adds, dels: f.dels, status: f.status,
-      ...(partial && partial.has(f.id) && { partiallyAccepted: true }),
+      ...(progress && progress.has(f.id) && { reviewRevision: progress.get(f.id).revision }),
+      ...(progress && progress.get(f.id)?.accepted && { partiallyAccepted: true }),
       applied: !!f.applied, binary: false, ...fileReviewFields(f) })),
   };
 }
@@ -966,7 +1014,7 @@ function invalidatePendingForPaths(db, projectId, pathPrefixes) {
                   AND (cf.file_path = ? OR cf.file_path LIKE ? ESCAPE '\\')`)
       .all(projectId, prefix, prefix.replace(/[%_\\]/g, '\\$&') + '/%');
     for (const r of rows) {
-      if (!finishMcpProgress(db, r.id)) db.prepare("UPDATE changeset_files SET status = 'reverted' WHERE id = ?").run(r.id);
+      if (!finishDraftProgress(db, r.id)) db.prepare("UPDATE changeset_files SET status = 'reverted' WHERE id = ?").run(r.id);
       deleteReviewBase(projectId, r.file_path);
       affected.push(r.file_path);
     }
@@ -1014,7 +1062,7 @@ export function reconcileContentReplaced(projectId, paths) {
       else synchronizeReviewState(projectId, p, text);
       for (const row of rows) {
         if (!row.applied || row.content_encoding !== 'utf8') {
-          if (!finishMcpProgress(db, row.id)) db.prepare("UPDATE changeset_files SET status = 'reverted' WHERE id = ?").run(row.id);
+          if (!finishDraftProgress(db, row.id)) db.prepare("UPDATE changeset_files SET status = 'reverted' WHERE id = ?").run(row.id);
         }
       }
       for (const id of new Set(rows.map((row) => row.changeset_id))) refreshStatus(db, id);

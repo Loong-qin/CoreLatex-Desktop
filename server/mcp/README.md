@@ -8,7 +8,11 @@
 
 新版 [MCP 服务发现](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)和[列表响应](https://modelcontextprotocol.io/specification/2026-07-28/schema)统一返回 `ttlMs` 和 `cacheScope`。安装器在独立连接中分别验证新旧协议、工具清单和提示，避免客户端能发现指令却无法加载工具。
 
-`tools/list` 提供 49 个工具，包含桌面智能体的文件、工作区、编译、环境、联网、记忆、技能和协作工具，以及原有任务管理与 `edit_draft`。`connect_task` 的 `intent` 仍为 `read` 或 `repair`。默认授权保持原范围，管理项目与「完整工具」独立授权。以 `permissions.tools` 和桌面设置为准。项目文件只进入待审草稿，作者在「合并更改」逐条审阅。工作区操作、记忆和安装会直接生效。
+`tools/list` 提供 49 个工具，包含桌面智能体的文件、工作区、编译、环境、联网、记忆、技能和协作工具，以及原有任务管理与 `edit_draft`。`connect_task` 的 `intent` 仍为 `read` 或 `repair`。默认授权保持原范围，管理项目与「完整工具」独立授权。以 `permissions.tools` 和桌面设置为准。工作区操作、记忆和安装会直接生效。
+
+项目文件的修改先进入待审稿。作者可点顶栏「编译」或按 Ctrl+S 预览，在「合并更改」中点「审查」，直接在源码中逐处保留或撤销。预览不会批准修改。附件和删除按文件确认。详见[选区、附件与审阅](../../desktop/Windows.md#选区附件与审阅)。
+
+从桌面版 1.8.0 起，CoreAgent 和 MCP 共用项目待审稿。内置会话或同一授权下的 MCP 任务可以接续已送审的修改。`connect_task` 返回的 `continuedFiles` 列出接续文件。读取和试编译使用最新待审稿，`finish_task` 只更新本轮改动的文件。放弃本轮不会撤销上一轮提案。
 
 「完整工具」支持 `get_editor_context` 按需读取活动项目的源码选区、光标、可见行、未保存上下文和 PDF 页码。`edit_selection` 仅在修复任务中对已核对的单个已保存选区暂存修改。`list_files` 可分页查看项目或工作区目录，`inspect_file` 可核对正式稿和任务草稿的文件摘要。
 

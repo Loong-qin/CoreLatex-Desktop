@@ -8,7 +8,10 @@ import { useProjectContext } from '../lib/projectContext.js';
 import { computeInlineDiff } from '../lib/diffDecorations.js';
 import { reviewDraftText } from '../lib/editableReview.js';
 import { loadReviewDrafts, saveReviewDrafts, matchesReviewDraft, reviewEdits, remainingReviewDraft } from '../lib/reviewDrafts.js';
-import { canReviewMcp, changesetFileApplied, fileReviewKind, groupPendingChangesetFiles, isMcpProposal, needsReviewCompile, pendingFileReview, pendingMcpFile, requiresManualReview } from '../lib/changesetUtils.js';
+import {
+  canReviewProposalInline, changesetFileApplied, fileReviewKind, groupPendingChangesetFiles, hasLiveReview,
+  needsReviewCompile, pendingFileReview, pendingProposalText, requiresManualReview, reviewBatchKey,
+} from '../lib/changesetUtils.js';
 import { planReview, prepareReviewBatch, submitReviewBatch } from '../lib/reviewBatch.js';
 
 const COMPILE_SETTINGS_TIMEOUT_MS = 30 * 1000;
@@ -21,7 +24,8 @@ const reviewNotifications = new WeakMap();
 function notificationsFor(store) {
   let state = reviewNotifications.get(store);
   if (!state || state.projectId !== store.projectId || state.projectVersion !== store.projectVersion) {
-    state = { projectId: store.projectId, projectVersion: store.projectVersion, ids: new Set(), pending: false };
+    state = { projectId: store.projectId, projectVersion: store.projectVersion,
+      ids: new Set(), proposals: new Map(), notifyProposals: false, pending: false };
     reviewNotifications.set(store, state);
   }
   return state;
@@ -347,8 +351,8 @@ const editorOptions = {
       if (this.diffReview?.filePath === path) this.diffReview.signal++;
     },
     openReviewGroup(group) {
-      return canReviewMcp(group)
-        ? this.openDiffReview([group.mcpId], group.filePath, false)
+      return canReviewProposalInline(group)
+        ? this.openDiffReview(group.proposalIds, group.filePath, false)
         : this.openDiffReview(group.appliedIds, group.filePath, true);
     },
     // SyncTeX and diagnostics point into the compiled text. A proposed file
@@ -356,26 +360,27 @@ const editorOptions = {
     async openCompiledReview(filePath) {
       if (this.diffReview?.filePath === filePath) return true;
       const group = groupPendingChangesetFiles(this.pendingChangesets).find(g => g.filePath === filePath);
-      if (canReviewMcp(group) || (group?.appliedIds.length && this.reviewDrafts.has(filePath)))
+      if (canReviewProposalInline(group) || (group?.appliedIds.length && this.reviewDrafts.has(filePath)))
         return this.openReviewGroup(group);
       return true;
     },
     async openDiffReview(changesetIds, filePath, applied = true, auto = false) {
       if (this.reviewBusy) return false;
       const proposalId = !applied && changesetIds[0];
-      if (!applied && (!DESKTOP || changesetIds.length !== 1 || !pendingMcpFile(
-        this.pendingChangesets.find(cs => cs.id === proposalId), filePath))) return false;
+      const proposal = () => this.pendingChangesets.find(cs => cs.id === proposalId);
+      const proposalFile = () => pendingProposalText(proposal(), filePath);
+      if (!applied && (!DESKTOP || changesetIds.length !== 1 || !proposalFile())) return false;
       const { projectId, projectVersion } = this;
       const request = ++this.reviewRequest;
       const isCurrent = () => this.isCurrentProject(projectId, projectVersion) && request === this.reviewRequest
-        && (!auto || !proposalId || this._canAutoReviewMcp(proposalId, filePath));
+        && (!auto || !proposalId || this._canAutoReviewProposal(proposalId, filePath));
       // A poll must not supersede an explicit review while its snapshot loads.
       const notifications = notificationsFor(this);
       if (!auto) notifications.manualReview = request;
       let snapshot;
       try { snapshot = await this._readDiffReview(filePath, isCurrent, undefined, proposalId); }
       finally { if (notifications.manualReview === request) delete notifications.manualReview; }
-      if (!isCurrent() || !snapshot) return false;
+      if (!isCurrent() || !snapshot || (proposalId && !proposalFile())) return false;
       if (!snapshot.pending || snapshot.deleted) {
         this._checkReviewDraft(filePath, null);
         if (this.diffReview?.filePath === filePath) this.closeDiffReview();
@@ -383,6 +388,8 @@ const editorOptions = {
         return false;
       }
       this._openReviewSnapshot(changesetIds, filePath, applied, auto, snapshot);
+      // A delayed notification for a manually inspected round must not reopen it.
+      if (proposalId) notifications.proposals.set(String(proposalId), proposal());
       return true;
     },
     async _readDiffReview(filePath, isCurrent, signal, proposalId) {
@@ -391,10 +398,19 @@ const editorOptions = {
       if (saving) await saving;
       if (!isCurrent()) return null;
       const query = proposalId ? `&proposalId=${encodeURIComponent(proposalId)}` : '';
-      const snapshot = await api.get(`/api/projects/${projectId}/review/base?file=${encodeURIComponent(filePath)}${query}`, { cache: 'no-store', ...(signal ? { signal } : {}) });
-      if (proposalId && snapshot.pending && (snapshot.proposalId !== proposalId || !snapshot.reviewProof)) throw new Error('无法核对 MCP 审阅版本，请重新打开。');
-      if (DESKTOP && isCurrent() && !snapshot.missing) await desktopFiles.refresh(projectId, filePath);
-      return snapshot;
+      const url = `/api/projects/${projectId}/review/base?file=${encodeURIComponent(filePath)}${query}`;
+      // A newer list may arrive while opening a review or checking a closed
+      // draft for compilation. An older response must not reactivate it.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const snapshot = await api.get(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
+        if (proposalId && snapshot.pending && (snapshot.proposalId !== proposalId || !snapshot.reviewProof)) break;
+        if (DESKTOP && isCurrent() && !snapshot.missing) await desktopFiles.refresh(projectId, filePath);
+        if (!proposalId || !snapshot.pending || !isCurrent()) return snapshot;
+        const cs = this.pendingChangesets.find(c => c.id === proposalId);
+        const revision = pendingProposalText(cs, filePath)?.reviewRevision;
+        if (revision == null || revision <= snapshot.revision) return snapshot;
+      }
+      throw new Error('无法核对审阅版本，请重新打开。');
     },
     _openReviewSnapshot(changesetIds, filePath, applied, auto, snapshot) {
       if (typeof snapshot.current !== 'string' || snapshot.revision == null) throw new Error('审阅快照不完整，请重新加载');
@@ -405,9 +421,9 @@ const editorOptions = {
       this.viewMode = 'code';
       this.diffReview = {
         changesetIds, filePath, applied, base, current: snapshot.current, revision: snapshot.revision, reviewProof: snapshot.reviewProof,
-        // -1 means no hunk has been selected; navigation starts at the first/last hunk.
+        // 手动进入审查时定位第一处。后台收到修改时只高亮，不移动阅读位置。
         ...(snapshot.proposalId && { proposalId: snapshot.proposalId, missing: !!snapshot.missing }),
-        hunks, hunkIdx: snapshot.proposalId && hunks.length && !auto ? 0 : -1, signal: 0,
+        hunks, hunkIdx: hunks.length && !auto ? 0 : -1, signal: 0,
         stale: false, refreshing: false, waitingForRoom: false, busy: false,
         resume: auto, noJump: auto,
       };
@@ -600,6 +616,9 @@ const editorOptions = {
         if (resolved) token.action = action;
         if (resolved && dr.proposalId) {
           for (const d of this.recentDeletions) if (d.id === dr.proposalId) d.proposalRevision++;
+          // A local hunk decision advances both revisions, but isn't an incoming round.
+          const remaining = snapshot.changesets?.find(cs => cs.id === dr.proposalId);
+          if (remaining) notificationsFor(this).proposals.set(String(remaining.id), remaining);
         }
         if (!resolved) dr.hunkIdx = -1;
         this._applyReviewSnapshot(dr, snapshot, resolved ? hunkIdx : -1, resolved ? action : null);
@@ -862,10 +881,11 @@ const editorOptions = {
       if (cs?.id != null) notificationsFor(this).ids.add(String(cs.id));
       return this.loadPendingChangesets();
     },
-    async loadPendingChangesets({ mutation = null, notifyMcp = false } = {}) {
+    async loadPendingChangesets({ mutation = null, notifyProposals = false } = {}) {
       const { projectId, projectVersion } = this;
       if (!projectId) return false;
       const notifications = notificationsFor(this);
+      notifications.notifyProposals ||= notifyProposals;
       if (this.reviewBusy && (!mutation || reviewMutations.get(this) !== mutation)) { notifications.pending = true; return false; }
       notifications.pending = false;
       const request = ++this.pendingRequest;
@@ -873,51 +893,84 @@ const editorOptions = {
         const r = await api.get(`/api/projects/${projectId}/changesets?status=pending`, { cache: 'no-store' });
         if (!this.isCurrentProject(projectId, projectVersion) || request !== this.pendingRequest) return false;
         this._applyPendingChangesets(r.changesets || []);
-        if (notifyMcp) {
-          // A focus refresh may already have loaded the proposal. Only MCP
-          // polls consume its notification, once per proposal, like agent SSE.
-          const ids = new Set(this.pendingChangesets.filter(isMcpProposal).map(cs => String(cs.id)));
-          for (const id of ids) if (!notifications.mcpIds?.has(id)) notifications.ids.add(id);
-          notifications.mcpIds = ids;
-        }
       } catch { return false; /* 刷新失败时保留现有审阅 */ }
       if (!this.reviewBusy) this._autoReviewNotifications(notifications);
       return true;
     },
-    _applyPendingChangesets(changesets) {
+    _applyPendingChangesets(records) {
+      const changesets = records.filter(cs => !cs.status || cs.status === 'pending');
+      const previous = this.pendingChangesets;
+      const updated = cs => previous.some(old => old.id === cs.id && old.proposalRevision !== cs.proposalRevision);
       this.pendingChangesets = changesets;
+      if (DESKTOP && hasLiveReview(this.compile) &&
+          reviewBatchKey(previous.filter(requiresManualReview)) !== reviewBatchKey(changesets.filter(requiresManualReview)))
+        this.reviewCompileRequested = true;
       for (const d of this.recentDeletions) {
-        const cs = changesets.find(c => c.id === d.id && c.externalAgent === 'CoreLatex MCP');
+        const cs = changesets.find(c => c.id === d.id);
         if (cs?.proposalRevision != null) d.proposalRevision = cs.proposalRevision;
       }
       const matches = (cs, path, proposalId) => proposalId
-        ? cs.id === proposalId && pendingMcpFile(cs, path)
+        ? cs.id === proposalId && pendingProposalText(cs, path)
         : cs.files?.some(f => f.filePath === path && (!f.status || f.status === 'pending') && changesetFileApplied(cs, f));
+      // A proposal revision also changes for edits in sibling files. Only a
+      // newer file revision invalidates a signed draft, even on a closed tab.
+      const outdated = (cs, path, review) => {
+        if (!review.proposalId) return false;
+        const revision = pendingProposalText(cs, path)?.reviewRevision;
+        return revision == null ? !this.reviewBusy && updated(cs) : revision > review.revision;
+      };
       for (const [path, draft] of this.reviewDrafts) {
-        if (!changesets.some(c => matches(c, path, draft.proposalId))) this._checkReviewDraft(path, null);
+        const cs = changesets.find(c => matches(c, path, draft.proposalId));
+        if (!cs || outdated(cs, path, draft)) this._checkReviewDraft(path, null);
       }
       const dr = this.diffReview;
       if (dr) {
         const matching = changesets.filter(c => matches(c, dr.filePath, dr.proposalId));
-        if (matching.length) dr.changesetIds = matching.map((c) => c.id);
-        else this.closeDiffReview();
+        if (!matching.length) return this.closeDiffReview();
+        dr.changesetIds = matching.map(c => c.id);
+        if (outdated(matching[0], dr.filePath, dr)) {
+          dr.hunkIdx = -1;
+          if (this.reviewBusy || notificationsFor(this).manualReview === this.reviewRequest) this.invalidateDiffReview(dr.filePath);
+          else {
+            // Supersede an in-flight read for the previous round.
+            if (updated(matching[0])) ++this.reviewRequest;
+            void this.refreshDiffReview({ quiet: true });
+          }
+        }
       }
     },
     _autoReviewNotifications(notifications) {
-      const notified = this.pendingChangesets.filter(cs => notifications.ids.has(String(cs.id)));
+      // Focus reads refresh open reviews silently. SSE, polling and individual
+      // responses share one record of the last round shown for each proposal.
+      const { proposals, ids, notifyProposals } = notifications;
+      const pending = new Set(this.pendingChangesets.map(cs => String(cs.id)));
+      for (const id of proposals.keys()) if (!pending.has(id)) proposals.delete(id);
+      for (const cs of this.pendingChangesets) {
+        const id = String(cs.id);
+        const manual = requiresManualReview(cs);
+        if (!ids.has(id) && !(notifyProposals && manual)) continue;
+        const previous = proposals.get(id);
+        if (manual) {
+          proposals.set(id, cs);
+          if (previous && previous.proposalRevision === cs.proposalRevision) continue;
+        }
+        this._autoReviewChangeset(cs, previous);
+      }
       notifications.ids.clear();
-      for (const cs of notified) this._autoReviewChangeset(cs);
+      notifications.notifyProposals = false;
     },
     upsertChangeset(cs) {
       ++this.pendingRequest; // A successful write response supersedes earlier list reads.
-      const i = this.pendingChangesets.findIndex((c) => c.id === cs.id);
-      if (cs.status === 'pending') {
-        if (i >= 0) this.pendingChangesets.splice(i, 1, cs);
-        else this.pendingChangesets.push(cs);
-      } else if (i >= 0) {
-        this.pendingChangesets.splice(i, 1);
+      const changesets = [...this.pendingChangesets];
+      const i = changesets.findIndex(c => c.id === cs.id);
+      if (i >= 0) changesets[i] = cs;
+      else changesets.unshift(cs);
+      this._applyPendingChangesets(changesets);
+      if (!this.reviewBusy) {
+        const notifications = notificationsFor(this);
+        notifications.ids.add(String(cs.id));
+        this._autoReviewNotifications(notifications);
       }
-      this._autoReviewChangeset(cs);
     },
     requestProposalReview(filePath = null) {
       this.proposalReviewRequest = { filePath: filePath || null, seq: Date.now() };
@@ -925,16 +978,16 @@ const editorOptions = {
     clearProposalReviewRequest() {
       this.proposalReviewRequest = null;
     },
-    _canAutoReviewMcp(id, path) {
+    _canAutoReviewProposal(id, path) {
       if (this.reviewBusy || this.diffReview || notificationsFor(this).manualReview === this.reviewRequest
           || this.editingLocked || this.viewMode !== 'code'
           || this.activeFile !== path || this.reviewDrafts.has(path)) return false;
       const file = desktopFiles.get(this.projectId, path);
       if (file?.dirty || file?.saving) return false;
       const group = groupPendingChangesetFiles(this.pendingChangesets).find(g => g.filePath === path);
-      return canReviewMcp(group) && group.mcpId === id;
+      return canReviewProposalInline(group) && group.proposalIds[0] === id;
     },
-    _autoReviewChangeset(cs) {
+    _autoReviewChangeset(cs, previous) {
       // 未应用提案（如确认模式或任务中断后直接提交的待审方案）到达时自动展开合并更改栏。
       if (
         cs.status === 'pending' &&
@@ -942,8 +995,10 @@ const editorOptions = {
       ) {
         this.lastSubmittedProposalSeq++;
       }
-      if (DESKTOP && this.activeFile && pendingMcpFile(cs, this.activeFile)) {
-        if (this._canAutoReviewMcp(cs.id, this.activeFile)) {
+      const file = DESKTOP && this.activeFile && pendingProposalText(cs, this.activeFile);
+      if (file) {
+        if (file.reviewRevision != null && pendingProposalText(previous, this.activeFile)?.reviewRevision === file.reviewRevision) return;
+        if (this._canAutoReviewProposal(cs.id, this.activeFile)) {
           this.openDiffReview([cs.id], this.activeFile, false, true).catch(() => {});
         }
         return;
@@ -1113,13 +1168,13 @@ const editorOptions = {
     },
     async _reviewTextDecision(path, action, current, proposalId, signal) {
       const dr = this.diffReview;
+      const draft = this.reviewDrafts.get(path);
       const observed = proposalId && dr?.proposalId === proposalId && dr.filePath === path ? dr.reviewProof : null;
       const snapshot = await this._readDiffReview(path, current, signal, proposalId);
       if (!current()) return null;
-      if (observed && (dr.stale || observed !== snapshot?.reviewProof)) {
+      if (draft !== this.reviewDrafts.get(path) || (observed && (dr.stale || observed !== snapshot?.reviewProof))) {
         throw new Error(`${path} 已变化，请重新核对待审内容。`);
       }
-      const draft = this.reviewDrafts.get(path);
       if (draft) {
         const hunks = snapshot?.pending && !snapshot.deleted ? snapshotHunks(snapshot.base ?? '', snapshot.current) : [];
         this._checkReviewDraft(path, snapshot && { ...snapshot, hunks });
@@ -1151,14 +1206,17 @@ const editorOptions = {
       const current = () => this.isCurrentProject(projectId, projectVersion);
       const ready = () => current() && !this.editingLocked && (options.isActive?.() ?? true);
       if (!ready()) return false;
+      const dr = this.diffReview;
+      if (dr?.proposalId && this.diffReviewSyncing && (!options.filePath || options.filePath === dr.filePath)) return false;
       const plan = planReview(this.pendingChangesets, options);
+      if (plan.proposals.some(item => this.reviewDrafts.get(item.filePath)?.stale)) return false;
       // A targeted proposal already has its own diff and conflict handling.
       if (options.filePath && !plan.text.length && plan.proposals.length === 1) {
         const { id, filePath, expectedRevision } = plan.proposals[0];
-        // External approvals without a displayed diff use the same baseline
+        // Manual approvals without a displayed diff use the same baseline
         // check as “全部应用”. A conflict reopens the preview for explicit review.
         const cs = this.pendingChangesets.find(cs => cs.id === id);
-        if (!pendingMcpFile(cs, filePath) && (action !== 'accept' || !requiresManualReview(cs))) {
+        if (!pendingProposalText(cs, filePath) && (action !== 'accept' || !requiresManualReview(cs))) {
           return this._resolveSingleChangeset(action, id, filePath, expectedRevision, { isActive: options.isActive });
         }
       }
@@ -1170,8 +1228,8 @@ const editorOptions = {
         const result = await submitReviewBatch(projectId, request, current);
         if (!result || !current()) return false;
         this._invalidateReviewReads();
-        if (Array.isArray(result.changesets)) this.pendingChangesets = result.changesets;
         if (result.synchronized) {
+          if (Array.isArray(result.changesets)) this._applyPendingChangesets(result.changesets);
           this._syncReviewConflict(result.results || []);
           return false;
         }
@@ -1190,6 +1248,7 @@ const editorOptions = {
           if (!item.pending && item.filePath === this.diffReview?.filePath) this.closeDiffReview();
           if (item.resolved && item.deleted) this.closeFile(item.filePath);
         }
+        if (Array.isArray(result.changesets)) this._applyPendingChangesets(result.changesets);
         if (DESKTOP) await desktopFiles.refresh(projectId);
         if (!current()) return false;
         await this.loadTree();

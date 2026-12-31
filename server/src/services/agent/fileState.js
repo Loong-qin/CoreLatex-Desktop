@@ -15,6 +15,12 @@ export function stagedEntry(ctx, rel) {
     (process.platform === 'win32' && file.path.toLowerCase() === rel.toLowerCase()));
 }
 
+export function currentDocumentText(ctx) {
+  const draft = ctx.currentFile && stagedEntry(ctx, ctx.currentFile);
+  if (!draft) return ctx.currentContent;
+  return draft.encoding === 'base64' ? '' : draft.after ?? '';
+}
+
 // A direct workspace operation has no later draft checkpoint to reauthorize
 // it. Recheck the live user, project and main file in a connected session.
 function workspaceProject(ctx) {

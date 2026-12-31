@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { fileReviewKind, groupPendingChangesetFiles, matchesProposal, pendingMcpFile, reviewBatchKey } from './changesetUtils.js';
+import { fileReviewKind, groupPendingChangesetFiles, matchesProposal, pendingProposalText, reviewBatchKey } from './changesetUtils.js';
 
 // One selection for the bar and dialog. Text rounds share a rolling baseline,
 // while unapplied proposals retain their original identity and revision.
@@ -43,7 +43,7 @@ async function fileDecision(store, action, item, current) {
 }
 
 function inlineProposal(store, item) {
-  return pendingMcpFile(store.pendingChangesets.find(cs => cs.id === item.id), item.filePath);
+  return pendingProposalText(store.pendingChangesets.find(cs => cs.id === item.id), item.filePath);
 }
 
 function guardDrafts(store, items) {

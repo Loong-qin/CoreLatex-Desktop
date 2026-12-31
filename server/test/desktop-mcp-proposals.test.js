@@ -11,7 +11,7 @@ process.env.CORELATEX_DATA_DIR = root;
 const { projectDir } = await import('../src/config.js');
 const { getDb, resetDb } = await import('../src/db.js');
 const { desktopSession } = await import('../src/desktop.js');
-const { submitMcpProposal, mcpProposalStatus, verifyMcpFiles } = await import('../src/services/desktopMcpProposals.js');
+const { submitMcpProposal, mcpProposalStatus, resumeMcpDraft, verifyMcpFiles } = await import('../src/services/desktopMcpProposals.js');
 const { publishInterruptedDrafts } = await import('../src/services/agent/draftPersistence.js');
 const {
   acceptChangeset, applyChangeset, createChangeset, getChangeset, getFileDiff, getReviewBase, getReviewSnapshot,
@@ -129,7 +129,7 @@ test('only an explicit MCP review can edit and accept a hunk, then reject the re
   assert.equal(cs.applied, false);
   assert.ok(cs.proposalRevision > before.proposalRevision);
   assert.deepEqual(cs.files, [{ filePath: main.path, status: 'pending', applied: false,
-    adds: 1, dels: 1, partiallyAccepted: true, binary: false }]);
+    adds: 1, dels: 1, reviewRevision: 1, partiallyAccepted: true, binary: false }]);
   assert.equal((await request('review/hunk', accept)).status, 409);
   assert.throws(() => acceptChangeset(id, main.path, cs.proposalRevision, before.reviewedContentHash), { status: 409 });
   assert.throws(() => batch(ctx, [item(id)]), { status: 409 });
@@ -430,6 +430,138 @@ test('grant and project scope, idempotency and conflicting tasks are enforced at
   assert.equal(mcpProposalStatus(second).status, 'accepted');
 });
 
+function continueTask(ctx, taskId) {
+  const { reviewBase, changesetBuffer } = resumeMcpDraft(ctx.project, ctx.grantId);
+  return { ...ctx, taskId, reviewBase, files: changesetBuffer };
+}
+
+test('a later task revises only pending files and an old proof stays stale even after returning to identical text', () => {
+  const ctx = task([main, bib]);
+  const { id } = submitMcpProposal(ctx);
+  const original = snapshot(ctx, id);
+  const untouched = snapshot(ctx, id, bib);
+  const second = continueTask(ctx, 'second');
+  second.files[0].after = 'Different\n';
+  const receipt = submitMcpProposal(second);
+  assert.deepEqual(receipt, { id, status: 'pending', files: [{ path: main.path, status: 'pending' }] });
+  assert.deepEqual(submitMcpProposal(second), receipt);
+  assert.equal(snapshot(ctx, id).current, 'Different\n');
+  assert.deepEqual(snapshot(ctx, id, bib), untouched);
+  assert.deepEqual(getChangeset(id).files.map(f => f.reviewRevision), [1, 0]);
+  assert.equal(read(ctx), main.before);
+  resetDb();
+  const third = continueTask(ctx, 'third');
+  third.files[0].after = main.after;
+  assert.equal(submitMcpProposal(third).id, id);
+  const latest = snapshot(ctx, id);
+  assert.equal(latest.current, original.current);
+  assert.equal(latest.revision, 2);
+  assert.notEqual(latest.reviewProof, original.reviewProof);
+  assert.throws(() => hunk(ctx, original, line(2)), { status: 409 });
+  assert.throws(() => revertChangeset(id, main.path, 1), { status: 409 });
+  hunk(ctx, latest, line(2));
+  assert.equal(read(ctx), main.after);
+  assert.equal(mcpProposalStatus(ctx).status, 'pending');
+  for (const round of [second, third]) assert.equal(mcpProposalStatus(round).status, 'accepted');
+  assert.equal(listChangesets(ctx.project.id).length, 1);
+});
+
+test('new rounds start after partial author decisions, and restoring the remaining original preserves accepted edits', () => {
+  const ctx = task([lines]);
+  const { id } = submitMcpProposal(ctx);
+  const first = hunk(ctx, snapshot(ctx, id), { ...line(2), editedText: 'Author\r\n' });
+  const next = continueTask(ctx, 'next');
+  assert.equal(next.files[0].before, first.base);
+  assert.equal(next.files[0].after, first.current);
+  next.files[0].after = first.current.replace('suggestion', 'refined');
+  submitMcpProposal(next);
+  const revised = snapshot(ctx, id);
+  assert.equal(revised.revision, first.revision + 1);
+  assert.equal(revised.base, read(ctx));
+  assert.equal(revised.current, 'a\r\nAuthor\r\nb\r\nrefined');
+  assert.equal(getChangeset(id).files[0].partiallyAccepted, true);
+  const restore = continueTask(ctx, 'restore');
+  restore.files = [];
+  assert.equal(submitMcpProposal(restore).status, 'accepted');
+  assert.equal(read(ctx), first.base);
+  assert.deepEqual(listChangesets(ctx.project.id), []);
+  assert.equal(getFileDiff(id, main.path).before, lines.before);
+  assert.equal(getFileDiff(id, main.path).after, first.base);
+});
+
+test('a stale continuation cannot overwrite a sibling task, a whole-file decision or a different grant', () => {
+  const ctx = task([main, bib]);
+  const { id } = submitMcpProposal(ctx);
+  const other = continueTask({ ...ctx, grantId: 'other' }, 'other-task');
+  assert.deepEqual(other.files, []);
+  assert.throws(() => submitMcpProposal({ ...other, files: [main] }), { status: 409 });
+  const one = continueTask(ctx, 'one'), two = continueTask(ctx, 'two');
+  one.files[0].after = 'Winner';
+  two.files[0].after = 'Stale';
+  assert.throws(() => submitMcpProposal({ ...one, grantId: other.grantId }), { status: 403 });
+  submitMcpProposal(one);
+  assert.throws(() => verifyMcpFiles(ctx.project, two.files, two), { status: 409 });
+  assert.throws(() => submitMcpProposal(two), { status: 409 });
+  const three = continueTask(ctx, 'three');
+  three.files[0].after = 'Obsolete';
+  revertChangeset(id, bib.path, getChangeset(id).proposalRevision);
+  assert.throws(() => submitMcpProposal(three), { status: 409 });
+  assert.equal(mcpProposalStatus(two), null);
+  assert.equal(mcpProposalStatus(three), null);
+  assert.equal(snapshot(ctx, id).current, 'Winner');
+  assert.equal(read(ctx), main.before);
+  assert.deepEqual(continueTask(ctx, 'four').files.map(f => f.path), [main.path]);
+});
+
+test('a task revising text and adding another file commits atomically and reports both paths without broadening older receipts', () => {
+  const ctx = task();
+  const { id } = submitMcpProposal(ctx);
+  const next = continueTask(ctx, 'mixed');
+  next.files[0].after = 'Updated';
+  next.files.push(bib);
+  const db = getDb();
+  db.exec("CREATE TEMP TRIGGER fail_round BEFORE INSERT ON changeset_file_revisions BEGIN SELECT RAISE(ABORT, 'fail receipt'); END");
+  try { assert.throws(() => submitMcpProposal(next), /fail receipt/); }
+  finally { db.exec('DROP TRIGGER fail_round'); }
+  assert.equal(mcpProposalStatus(next), null);
+  assert.equal(snapshot(ctx, id).current, main.after);
+  assert.equal(listChangesets(ctx.project.id).length, 1);
+  const result = submitMcpProposal(next);
+  assert.deepEqual(result.files.map(f => f.path), [main.path, bib.path]);
+  assert.deepEqual(mcpProposalStatus(ctx).files.map(f => f.path), [main.path]);
+  const third = continueTask(ctx, 'both');
+  assert.deepEqual(third.files.map(f => f.after), ['Updated', bib.after]);
+  for (const file of third.files) file.after += '!';
+  submitMcpProposal(third);
+  const groups = listChangesets(ctx.project.id);
+  assert.deepEqual(groups.map(cs => cs.id), [id]);
+  assert.equal(result.id, id);
+  batch(ctx, groups[0].files.map(({ filePath }) => ({ id, expectedRevision: groups[0].proposalRevision, filePath })));
+  assert.equal(read(ctx), 'Updated!');
+  assert.equal(read(ctx, bib), bib.after + '!');
+  assert.equal(mcpProposalStatus(next).status, 'accepted');
+  assert.equal(mcpProposalStatus(third).status, 'accepted');
+});
+
+test('continuation uses the review editor’s merged text after a rejected hunk and an independent author save', () => {
+  const ctx = task([lines]);
+  const { id } = submitMcpProposal(ctx);
+  hunk(ctx, snapshot(ctx, id), { ...line(2), action: 'revert' });
+  const saved = 'Author\r\n' + lines.before;
+  fs.writeFileSync(target(ctx), saved);
+  const next = continueTask(ctx, 'after-save');
+  assert.equal(next.files[0].before, saved);
+  assert.equal(next.files[0].after, snapshot(ctx, id).current);
+  assert.equal(next.files[0].after, 'Author\r\na\r\nold\r\nb\r\nsuggestion');
+  next.files[0].after = next.files[0].after.replace('suggestion', 'refined');
+  submitMcpProposal(next);
+  const latest = snapshot(ctx, id);
+  assert.equal(read(ctx), saved);
+  assert.equal(latest.revision, 2);
+  hunk(ctx, latest, line(5));
+  assert.equal(read(ctx), 'Author\r\na\r\nold\r\nb\r\nrefined');
+});
+
 test('non-overlapping author edits require a new diff, and a stale approval cannot commit any part of a batch', () => {
   const ctx = task([main, bib]);
   const { id } = submitMcpProposal(ctx);
@@ -494,7 +626,7 @@ test('forbidden files, stale baselines and failed provenance insertion never lea
   assert.throws(() => submit(bib, { ...main, before: 'older' }), { status: 409 });
   assert.throws(() => submitMcpProposal({ ...ctx, user: { id: user.id + 1 } }), { status: 403 });
   const db = getDb();
-  db.exec("CREATE TEMP TRIGGER refuse_mcp BEFORE INSERT ON desktop_mcp_proposals BEGIN SELECT RAISE(ABORT,'stop proposal'); END");
+  db.exec("CREATE TEMP TRIGGER refuse_mcp BEFORE INSERT ON changeset_file_revisions BEGIN SELECT RAISE(ABORT,'stop proposal'); END");
   try { assert.throws(() => submit(main), /stop proposal/); }
   finally { db.exec('DROP TRIGGER refuse_mcp'); }
   assert.equal(mcpProposalStatus(ctx), null);

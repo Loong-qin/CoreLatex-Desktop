@@ -9,6 +9,7 @@ import { runAgentLoopContinue } from '@mariozechner/pi-agent-core';
 import { getPiTools, getToolDefinitions, makePiTool, createCompilationCache, projectEvidenceHash } from './tools.js';
 import { filterMeaningfulChanges } from './changesets.js';
 import { openAgentDraft } from './draftPersistence.js';
+import { currentDocumentText } from './fileState.js';
 import { getMcpTools, callMcpTool } from './mcp.js';
 import { contextCompactionBudget, prepareModelContext, summarizeRunContext, toPiModel } from './context.js';
 import { createContextUsageTracker, estimateReplayContextTokens } from './contextUsage.js';
@@ -290,7 +291,9 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     return { messageId, changeset: null, status: 'failed' };
   }
   if (draft.resumed) {
-    emit({ type: 'status', text: `已恢复本会话未应用草稿（版本 ${draft.version}）；读取、修改和编译均使用该草稿，继续保持待审。` });
+    emit({ type: 'status', text: draft.shared
+      ? '已接续项目待审稿。读取、修改和编译将使用最新内容。'
+      : `已恢复本会话未应用草稿（版本 ${draft.version}）；读取、修改和编译均使用该草稿，继续保持待审。` });
     confirmBeforeApply = true;
     ctx.agentConfig = { ...agentConfig, confirmBeforeApply: true };
   }
@@ -342,7 +345,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   const { piMessages, lastUserText, manuscriptReference, refreshNote } = buildTurnMessages({
     user, messages, compressedMessages: compressed.messages, modelConfig,
     userHistory: compressed.userHistory, historySummary: compressed.historySummary,
-    currentFile, currentContent, manuscriptFocus, reviewThread,
+    currentFile, currentContent: currentDocumentText(ctx), manuscriptFocus, reviewThread,
     draft, draftRecoveries, changesetBuffer: ctx.changesetBuffer, reviewStatusOnly,
   });
   const touchedChat = touchChat(db, chatId, { autoTitleFrom: lastUserText, currentFile });

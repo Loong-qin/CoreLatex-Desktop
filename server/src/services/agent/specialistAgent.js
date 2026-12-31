@@ -292,7 +292,7 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
       fileReads: new Map(), readEvidence: new Map(), executionRecovery: createExecutionRecovery(),
       fileBaselines: isEditor ? new Map([...editorSession.parentBuffer.map(file => [file.path, file.before]), ...editorSession.files.map(file => [file.path, file.disk])]) : undefined,
       onNoProgress: block => { failure = block.reason; },
-      compilationCache: ctx.compilationCache,
+      compilationCache: ctx.compilationCache, mcpAccess: ctx.mcpAccess,
       vision: modelConfig.vision !== false, previewOwner: executionId,
       manuscriptTask: ctx.manuscriptTask || (() => isManuscriptTask(userRequest)),
     };

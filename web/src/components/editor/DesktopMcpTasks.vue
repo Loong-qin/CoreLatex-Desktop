@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { useEditorStore } from '../../stores/editor.js';
-import { isMcpProposal } from '../../lib/changesetUtils.js';
+import { requiresManualReview } from '../../lib/changesetUtils.js';
 import { mcpResultLabels } from '../../lib/desktopMcpProject.js';
 import { submitAgentInput } from '../../lib/agentRunInputs.js';
 import AgentAnswer from './AgentAnswer.vue';
@@ -53,14 +53,18 @@ function taskRows({ summary, tool, prompt }) {
 const tasks = computed(() => [...props.activities]
   .sort((a, b) => Number(!!b.prompt) - Number(!!a.prompt))
   .map(task => ({ task, rows: taskRows(task) })));
-const results = computed(() => props.recentTasks.map(task => {
-  const proposal = task.state === 'review_ready' && store.pendingChangesets.find(cs =>
-    cs.id === task.proposalId && cs.status === 'pending' && isMcpProposal(cs));
-  return {
-    ...task, time: Number.isFinite(task.endedAt) ? dateFormat.format(task.endedAt) : '',
-    pending: proposal?.files?.filter(file => file.status === 'pending') || [],
-  };
-}));
+function pendingTaskFiles(task) {
+  if (task.state !== 'review_ready') return [];
+  const files = id => store.pendingChangesets.find(cs => cs.id === id && cs.status === 'pending' && requiresManualReview(cs))
+    ?.files?.filter(file => file.status === 'pending') || [];
+  // A round can revise files from several previous proposals and add new ones.
+  if (!Array.isArray(task.proposalFiles)) return files(task.proposalId);
+  return task.proposalFiles.flatMap(({ id, path }) => files(id).filter(file => file.filePath === path));
+}
+const results = computed(() => props.recentTasks.map(task => ({
+  ...task, time: Number.isFinite(task.endedAt) ? dateFormat.format(task.endedAt) : '',
+  pending: pendingTaskFiles(task),
+})));
 
 function answer(task, value = answers.value[task.prompt.questionId]) {
   if (!props.disabled && value?.trim()) emit('action', task, 'answer', value);
