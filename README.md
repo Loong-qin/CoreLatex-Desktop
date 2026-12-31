@@ -8,6 +8,8 @@ CoreLatex 桌面版是一款面向个人写作的 Windows LaTeX 编辑器。项�
 
 **Windows 10 / 11 x64**　[下载安装版 EXE](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest/download/CoreLatex-Setup-x64.exe)　·　[发行说明与 SHA-256 校验值](https://github.com/Loong-qin/CoreLatex-Desktop/releases/latest)
 
+**[1.6.0 更新说明](./CHANGELOG.md)**　MCP 送审后，点「编译」就能在 PDF 中预览待审修改。内置 CoreAgent 在压缩对话和切换模型时保留关键原话，收到更正后会重新判断下一步。搭配 [MCP 0.6.0](https://github.com/Loong-qin/CoreLatex-MCP/releases/tag/v0.6.0)，还可在支持的外部客户端用 `/corelatex` 发起任务。
+
 **联系作者**　[qinloong23@gmail.com](mailto:qinloong23@gmail.com)　·　[MIT 开源许可](./LICENSE)
 
 [核心思路](#核心思路) · [核心功能](#核心功能) · [开始写作](#开始写作) · [配置智能体](#配置智能体) · [安装与运行环境](#安装与运行环境) · [技术说明](#技术说明) · [常见问题](#常见问题) · [联系作者](#联系作者)
@@ -154,7 +156,7 @@ CoreAgent 可以编写 TikZ 插图，也可以用 Python、NumPy、Pandas 和 Ma
 
 **待审稿与提交快照。** 顶栏「编译」使用当前正文、尚未应用的提案和有效的手改草稿，包含新增文件、附件替换和待删除项。涉及未写入的内容时，桌面版在副本中编译，右侧标注「待审稿」，正式 PDF 和版本历史保持不变。保留或撤销后，正在查看的待审预览会随决定更新。「草稿 PDF」始终显示 MCP 提交时的快照。
 
-**完整工具可选开启。** 桌面版 1.5.3 搭配 CoreLatex-MCP 0.5.0，可按需查看当前源码选区、光标、未保存的上下文和 PDF 当前页。「修复」模式还能[仅修改选中片段](https://github.com/Loong-qin/CoreLatex-MCP#让智能体操作选中的文字)，或让智能体[导入本机 PDF 或图片](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)、修改引用、试编译并一起送审。附件和正文可分别审核。已有授权保持原范围。扩展后可按设置使用工作区、项目记忆、技能、联网查询和协作。工作区、记忆和依赖操作立即生效。脚本沿用桌面端隔离与执行设置。使用内置多智能体协作会消耗已配置模型的额度。详见 [Windows 使用说明](desktop/Windows.md)。
+**完整工具可选开启。** 桌面版 1.6.0 搭配 CoreLatex-MCP 0.6.0，可按需查看当前源码选区、光标、未保存的上下文和 PDF 当前页。「修复」模式还能[仅修改选中片段](https://github.com/Loong-qin/CoreLatex-MCP#让智能体操作选中的文字)，或让智能体[导入本机 PDF 或图片](https://github.com/Loong-qin/CoreLatex-MCP#让智能体替换论文插图)、修改引用、试编译并一起送审。附件和正文可分别审核。已有授权保持原范围。扩展后可按设置使用工作区、项目记忆、技能、联网查询和协作。工作区、记忆和依赖操作立即生效。脚本沿用桌面端隔离与执行设置。使用内置多智能体协作会消耗已配置模型的额度。详见 [Windows 使用说明](desktop/Windows.md)。
 
 **目标项目随新任务确定。** 从 A 切到 B 时，正在进行的任务仍在 A 中编译并提审。结束或放弃后发起的新任务才会跟随 B。明确指定完整名称时，插件只匹配已打开的项目。没有活动项目或出现重名时，请先选中目标标签再说“当前项目”。
 
